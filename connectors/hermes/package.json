@@ -13,7 +13,9 @@
     "start": "node src/cli.mjs run --config config.json",
     "status": "node src/cli.mjs status --config config.json",
     "proxy": "node src/proxy.mjs --config config.json --connection work",
-    "test": "node --test test/unit.test.mjs"
+    "test": "node --test test/unit.test.mjs",
+    "acceptance": "node test/acceptance/run.mjs",
+    "acceptance:live": "node test/acceptance/live.mjs"
   },
   "engines": {
     "node": ">=20"

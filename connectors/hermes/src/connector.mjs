@@ -5,11 +5,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, readJson, writeJsonAtomic, nowIso, sleep, createLogger } from './store.mjs';
 import { HilowMcpClient, HilowError, argsFingerprint } from './hilow.mjs';
+import { loadConfig } from './config.mjs';
 import { GateStore } from './gate-store.mjs';
 import { evaluateGate, instructionFromEvent, markOwnActions, sendJournalEntry, decisionRecord } from './gate.mjs';
 
 const MAX_DELIVERED = 10000;
 const MAX_INSTRUCTIONS = 200;
+
+function mtimeOf(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
 
 function emptyState(connectionId, mcpUrl) {
   return {
@@ -146,8 +155,7 @@ export class ConnectionRunner {
       const marked = markOwnActions(fresh, this.gate.recentSends(), { now: this.now() });
       for (const event of marked) {
         this.state.queue.push(event);
-        const instruction = instructionFromEvent(event);
-        if (instruction) this.state.instructions.push(instruction);
+        this.applyInstruction(event);
       }
       this.state.queue.sort((a, b) => Number(a.seq) - Number(b.seq));
     }
@@ -157,6 +165,30 @@ export class ConnectionRunner {
     if (fresh.length || next !== before) this.save();
     await this.deliverAll();
     return fresh.length;
+  }
+
+  /** Обновить поручения по событию: новое поручение добавляется, правка или удаление снимает прежнее. */
+  applyInstruction(event) {
+    /* Своё действие не выдаёт себе новое поручение: иначе ответ агента в чате
+       разрешал бы следующий ответ, и цикл не останавливался бы. */
+    if (event.isOwnAction) return;
+    const instruction = instructionFromEvent(event);
+    if (!instruction) return;
+    if (instruction.kind === 'revoke_message') {
+      this.state.instructions = this.state.instructions.filter((item) => !(item.kind === 'chat_message' && item.messageId === instruction.messageId));
+      return;
+    }
+    if (instruction.kind === 'revoke_task') {
+      this.state.instructions = this.state.instructions.filter((item) => !(item.kind === 'task' && item.taskId === instruction.taskId));
+      return;
+    }
+    if (instruction.kind === 'revoke_approval') {
+      this.state.instructions = this.state.instructions.filter((item) => !(item.kind === 'approval' && item.routeId === instruction.routeId));
+      return;
+    }
+    const existing = this.state.instructions.findIndex((item) => item.eventId === instruction.eventId);
+    if (existing >= 0) this.state.instructions[existing] = instruction;
+    else this.state.instructions.push(instruction);
   }
 
   /** Доставка в порядке очереди. Запись из очереди — после подтверждения адаптера. */
@@ -253,6 +285,7 @@ export class ConnectionRunner {
 
   /** Решение Gate с записью в журнал. Бросает gate_denied или gate_ask. */
   evaluate(tool, args = {}) {
+    this.gate.refresh();
     const decision = evaluateGate({
       mode: this.connection.gate,
       tool,
@@ -320,9 +353,11 @@ export class Connector {
   constructor({ config, clientFactory, adapterFactory, logger = createLogger() }) {
     this.config = config;
     this.logger = logger;
+    this.configMtime = config.configPath ? mtimeOf(config.configPath) : 0;
+    this.clientFactory = clientFactory || ((item) => new HilowMcpClient({ mcpUrl: item.mcpUrl, token: item.token }));
     this.runners = config.connections.map((connection) => new ConnectionRunner({
       connection,
-      client: (clientFactory || ((item) => new HilowMcpClient({ mcpUrl: item.mcpUrl, token: item.token })))(connection),
+      client: this.clientFactory(connection),
       adapter: (adapterFactory || createAdapter)(connection),
       logger
     }));
@@ -334,9 +369,51 @@ export class Connector {
     }
   }
 
+  /**
+   * Перечитывает конфигурацию при изменении файла: маршрут, Gate, окно поручений
+   * и адрес сервера применяются к новым событиям без перезапуска.
+   */
+  reload() {
+    if (!this.config.configPath) return null;
+    const mtime = mtimeOf(this.config.configPath);
+    if (!mtime || mtime === this.configMtime) return null;
+    this.configMtime = mtime;
+    let fresh;
+    try {
+      fresh = loadConfig(this.config.configPath);
+    } catch (e) {
+      this.logger.warn(`конфигурация не перечитана: ${e.message}`);
+      return null;
+    }
+    for (const runner of this.runners) {
+      const next = fresh.connections.find((item) => item.connectionId === runner.connection.connectionId);
+      if (!next) continue;
+      if (next.mcpUrl !== runner.connection.mcpUrl || next.token !== runner.connection.token) {
+        /* Смена сервера или владельца токена требует отдельного состояния: не подменяем
+           клиент на лету, чтобы очередь одного сервера не ушла на другой. */
+        this.logger.warn(`${runner.connection.connectionId}: изменены адрес или токен, нужен перезапуск`);
+        continue;
+      }
+      runner.connection.gate = next.gate;
+      runner.connection.target = next.target;
+      runner.connection.autoWindowMinutes = next.autoWindowMinutes;
+    }
+    this.logger.info('конфигурация перечитана');
+    return fresh;
+  }
+
   async run({ once = false, signal = null } = {}) {
-    const active = this.runners.filter((runner) => runner.connection.enabled);
-    await Promise.all(active.map((runner) => runner.run({ once, signal })));
+    if (once) this.reload();
+    const timer = setInterval(() => {
+      try { this.reload(); } catch (e) { this.logger.warn(`перечитывание конфигурации: ${e.message}`); }
+    }, 2000);
+    timer.unref?.();
+    try {
+      const active = this.runners.filter((runner) => runner.connection.enabled);
+      await Promise.all(active.map((runner) => runner.run({ once, signal })));
+    } finally {
+      clearInterval(timer);
+    }
   }
 
   status() {
@@ -355,6 +432,7 @@ export class Connector {
 
   approve(id, options) {
     for (const runner of this.runners) {
+      runner.gate.refresh();
       if (runner.gate.data.approvals.some((item) => item.id === id)) return runner.approve(id, options);
     }
     throw new Error(`Подтверждение ${id} не найдено`);
@@ -362,6 +440,7 @@ export class Connector {
 
   deny(id) {
     for (const runner of this.runners) {
+      runner.gate.refresh();
       if (runner.gate.data.approvals.some((item) => item.id === id)) return runner.deny(id);
     }
     throw new Error(`Подтверждение ${id} не найдено`);

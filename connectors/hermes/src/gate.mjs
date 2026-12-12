@@ -38,6 +38,17 @@ export function instructionFromEvent(event) {
   if (event.type === 'approval.requested' && (subject.routeId || subject.id)) {
     return { ...base, kind: 'approval', routeId: subject.routeId || subject.id, taskId: subject.taskId || null };
   }
+  /* Отзыв поручений: правка или удаление исходного сообщения, задачи или решения
+     снимает выданное ранее разрешение. Новая редакция поручения требует новой проверки. */
+  if ((event.type === 'message.updated' || event.type === 'message.deleted') && subject.id) {
+    return { ...base, kind: 'revoke_message', messageId: subject.id };
+  }
+  if ((event.type === 'task.updated' || event.type === 'task.deleted') && subject.taskId) {
+    return { ...base, kind: 'revoke_task', taskId: subject.taskId };
+  }
+  if ((event.type === 'approval.decided' || event.type === 'approval.cancelled') && (subject.routeId || subject.id)) {
+    return { ...base, kind: 'revoke_approval', routeId: subject.routeId || subject.id };
+  }
   return null;
 }
 

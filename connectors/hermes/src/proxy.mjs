@@ -3,6 +3,7 @@
    Транспорт — stdio, по одному JSON-RPC сообщению на строку.
    Лицензия HilowAgentsConnectors License 1.0 (LicenseRef-HAC-1.0). */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { loadConfig } from './config.mjs';
@@ -30,6 +31,44 @@ const connector = new Connector({ config });
 const runner = connector.runner(connectionId);
 
 let toolCache = { at: 0, tools: [] };
+let configMtime = 0;
+
+/**
+ * Перечитывает конфигурацию при изменении файла: Gate, маршрут и окно поручений
+ * применяются к новым вызовам без перезапуска прокси. Ошибка в правленом файле
+ * не роняет работающий прокси — остаётся прежняя конфигурация.
+ */
+function refreshConfig() {
+  let stat;
+  try {
+    stat = fs.statSync(configPath);
+  } catch {
+    return;
+  }
+  if (stat.mtimeMs === configMtime) return;
+  configMtime = stat.mtimeMs;
+  let fresh;
+  try {
+    fresh = loadConfig(configPath);
+  } catch (e) {
+    logger.warn(`конфигурация не перечитана: ${e.message}`);
+    return;
+  }
+  const freshConnection = fresh.connections.find((item) => item.connectionId === connectionId);
+  if (!freshConnection) {
+    logger.warn(`в конфигурации больше нет подключения ${connectionId}`);
+    return;
+  }
+  if (freshConnection.mcpUrl !== runner.connection.mcpUrl || freshConnection.token !== runner.connection.token) {
+    /* Смена сервера или владельца токена требует отдельного состояния — только перезапуск. */
+    logger.warn(`${connectionId}: изменены адрес или токен, нужен перезапуск`);
+    return;
+  }
+  runner.connection.gate = freshConnection.gate;
+  runner.connection.target = freshConnection.target;
+  runner.connection.autoWindowMinutes = freshConnection.autoWindowMinutes;
+  logger.info(`${connectionId}: конфигурация перечитана, Gate ${freshConnection.gate}`);
+}
 
 function reply(id, result) {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
@@ -64,6 +103,7 @@ async function handleCall(id, params) {
     return reply(id, { content: [{ type: 'text', text: JSON.stringify(runner.status(), null, 2) }] });
   }
   try {
+    refreshConfig();
     runner.refreshInstructions();
     runner.evaluate(name, callArgs);
   } catch (e) {

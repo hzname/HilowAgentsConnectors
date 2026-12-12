@@ -18,12 +18,35 @@ export class GateStore {
     this.data.approvals ||= [];
     this.data.decisions ||= [];
     this.data.sends ||= [];
+    this.mtime = this.fileMtime();
+  }
+
+  fileMtime() {
+    try {
+      return fs.statSync(this.file).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Подхватить решения, принятые другим процессом (approve/deny из CLI), без перезапуска. */
+  refresh() {
+    const mtime = this.fileMtime();
+    if (!mtime || mtime === this.mtime) return;
+    const data = readJson(this.file, null);
+    if (!data) return;
+    this.data = data;
+    this.data.approvals ||= [];
+    this.data.decisions ||= [];
+    this.data.sends ||= [];
+    this.mtime = mtime;
   }
 
   save() {
     if (this.data.decisions.length > MAX_DECISIONS) this.data.decisions = this.data.decisions.slice(-MAX_DECISIONS);
     if (this.data.sends.length > MAX_SENDS) this.data.sends = this.data.sends.slice(-MAX_SENDS);
     writeJsonAtomic(this.file, this.data);
+    this.mtime = this.fileMtime();
   }
 
   recordDecision(record) {
@@ -67,6 +90,7 @@ export class GateStore {
   }
 
   decide(id, status, { minutes = 30 } = {}) {
+    this.refresh();
     const approval = this.data.approvals.find((item) => item.id === id);
     if (!approval) {
       const error = new Error(`Подтверждение ${id} не найдено`);
@@ -81,6 +105,7 @@ export class GateStore {
   }
 
   pending() {
+    this.refresh();
     return this.data.approvals.filter((item) => item.status === 'pending');
   }
 }

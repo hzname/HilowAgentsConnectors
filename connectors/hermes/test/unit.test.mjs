@@ -231,3 +231,46 @@ test('sha256 стабилен для журнала отправок', () => {
   assert.equal(sha256('текст'), sha256('текст'));
   assert.notEqual(sha256('текст'), sha256('текст '));
 });
+
+test('своё действие не создаёт поручения на следующий ответ', async () => {
+  const dir = tempDir();
+  const text = 'ответ агента';
+  const gate = new GateStore(dir);
+  gate.recordSend(sendJournalEntry({ tool: 'send_message', args: { chatId: 'c1', text }, actorId: 'u1' }));
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(1, { data: { text } })], nextCursor: 1, hasMore: false }]
+  });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 0, 'собственное сообщение не расширяет поручение');
+});
+
+test('правка поручения снимает прежнее разрешение', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [
+      { events: [event(1, { subject: { object: 'message', id: 'm_instr', chatId: 'c1' }, data: { text: 'ответь' } })], nextCursor: 1, hasMore: false },
+      { events: [event(2, { type: 'message.updated', subject: { object: 'message', id: 'm_instr', chatId: 'c1' }, data: { text: 'не отвечай' }, revision: 2 })], nextCursor: 2, hasMore: false }
+    ]
+  });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 1, 'поручение получено');
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 0, 'правка поручения сняла разрешение');
+});
+
+test('решение по подтверждению подхватывается из другого процесса', () => {
+  const dir = tempDir();
+  const writer = new GateStore(dir);
+  const approval = writer.createApproval({ tool: 'send_message', argsFingerprint: 'x', reason: 'проверка' });
+  const reader = new GateStore(dir);
+  assert.equal(reader.data.approvals[0].status, 'pending');
+  writer.decide(approval.id, 'approved');
+  reader.refresh();
+  assert.equal(reader.data.approvals[0].status, 'approved');
+});
