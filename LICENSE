@@ -1,0 +1,108 @@
+HilowAgentsConnectors License 1.0
+=================================
+
+SPDX identifier: LicenseRef-HAC-1.0
+
+Copyright (c) 2026 HiLow contributors
+
+This License applies to the software, documentation and other files in this
+repository (the "Software").
+
+1. DEFINITIONS
+
+1.1. "Software" means the source code, documentation and other files made
+available in this repository by the authors, together with any updates they
+publish under this License.
+
+1.2. "Modification" means any work based on the Software in which the Software
+is translated, adapted, arranged, altered or otherwise changed, including any
+work that incorporates the Software in whole or in part.
+
+1.3. "Commercial Purpose" means any use in connection with a business, a
+commercial or revenue-generating activity, or the operation of an organisation.
+It includes, without limitation: internal business processes of any
+organisation, delivery of paid services, and inclusion of the Software in a
+product or service that is offered for a fee or used to generate revenue.
+
+1.4. "Non-Commercial Purpose" means any purpose that is not a Commercial
+Purpose, including personal use, study, teaching and research without a
+commercial or revenue-generating activity.
+
+1.5. "You" means the individual or legal entity exercising rights under this
+License.
+
+2. GRANT FOR UNMODIFIED COPIES
+
+2.1. You may use, run, copy and distribute the Software unmodified, free of
+charge, for any purpose, including a Commercial Purpose.
+
+2.2. You may distribute unmodified copies only if this License is included and
+all copyright, license and attribution notices are preserved.
+
+3. MODIFICATIONS
+
+3.1. You may create and use Modifications for Non-Commercial Purposes only.
+
+3.2. Every Modification, wherever distributed or made available, must:
+
+  (a) keep the original copyright and license notices;
+
+  (b) state clearly and visibly that the version has been modified, and
+      identify who modified it;
+
+  (c) name the original authors and the address of the original repository
+      from which the code was taken.
+
+4. COMMERCIAL RESTRICTION
+
+4.1. You may not use, distribute, make available, sublicense or otherwise
+exploit any Modification for a Commercial Purpose.
+
+4.2. This restriction applies to the Modification as a whole, including any
+part of it that consists of unmodified Software.
+
+5. NOTICES
+
+5.1. You may not remove, obscure or alter any copyright, license or attribution
+notice in the Software.
+
+5.2. You may not misrepresent the origin of the Software or claim authorship of
+the Software.
+
+6. NO ADDITIONAL RESTRICTIONS
+
+6.1. You may not impose legal or technical terms that restrict others from
+exercising any of the rights that this License grants to them in unmodified
+copies of the Software.
+
+7. TRADEMARKS
+
+7.1. This License does not grant rights to the names, logos, product names or
+trademarks of the authors, except for the attribution required by section 3.2.
+
+8. TERMINATION
+
+8.1. This License terminates automatically if You breach any of its terms.
+
+8.2. The License is reinstated if You cure the breach within thirty (30) days
+after You learn of it and cease all use that breached it.
+
+8.3. On termination You must stop all use and distribution of the Software and
+destroy the copies in Your possession, except that You may keep one copy
+solely for the purpose of verifying the termination.
+
+9. NO WARRANTY
+
+9.1. The Software is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose, title and non-infringement.
+
+9.2. In no event shall the authors be liable for any claim, damages or other
+liability, whether in an action of contract, tort or otherwise, arising from,
+out of or in connection with the Software or the use of the Software.
+
+10. ACCEPTANCE
+
+10.1. Using, copying or distributing the Software means accepting this License.
+
+10.2. If this License is not accepted, You may not use the Software.
