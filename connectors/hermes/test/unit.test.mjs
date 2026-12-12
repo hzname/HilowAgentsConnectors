@@ -1,0 +1,233 @@
+/* Модульные проверки коннектора: очередь, курсор, дедупликация, Gate, восстановление.
+   Запуск: npm test (node --test). Лицензия HAC-1.0. */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ConnectionRunner } from '../src/connector.mjs';
+import { HilowError } from '../src/hilow.mjs';
+import { GateStore } from '../src/gate-store.mjs';
+import { sendJournalEntry } from '../src/gate.mjs';
+import { sha256 } from '../src/store.mjs';
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'hilow-conn-'));
+}
+
+function makeConnection(dir, overrides = {}) {
+  return {
+    connectionId: 'work',
+    mcpUrl: 'http://test.local/mcp',
+    token: 'test-token',
+    target: { type: 'session', id: 'hermes-1' },
+    gate: 'read_only',
+    enabled: true,
+    adapter: { kind: 'spool', dir: path.join(dir, 'inbox') },
+    poll: { timeoutSeconds: 1, limit: 50, minIntervalMs: 50, backoffMaxMs: 500 },
+    autoWindowMinutes: 120,
+    stateDir: dir,
+    ...overrides
+  };
+}
+
+class FakeClient {
+  constructor({ pages = [], snapshot = { cursor: 0, projects: [], tasks: [], chats: [], messages: {} }, errors = [] } = {}) {
+    this.pages = pages.slice();
+    this.snapshot = snapshot;
+    this.errors = errors.slice();
+    this.polls = [];
+    this.calls = [];
+  }
+
+  async waitForEvents(cursor) {
+    this.polls.push(cursor);
+    const error = this.errors.shift();
+    if (error) throw error;
+    return this.pages.shift() || { events: [], nextCursor: cursor, hasMore: false };
+  }
+
+  async getSnapshot() {
+    return this.snapshot;
+  }
+
+  async callTool(name, args) {
+    this.calls.push({ name, args });
+    return { ok: true, name };
+  }
+}
+
+class FakeAdapter {
+  constructor({ fail = false } = {}) {
+    this.kind = 'fake';
+    this.fail = fail;
+    this.delivered = [];
+    this.attempts = 0;
+  }
+
+  async available() {
+    return true;
+  }
+
+  async deliver(envelope) {
+    this.attempts += 1;
+    if (this.fail) throw new Error('получатель выключен');
+    this.delivered.push(envelope.event);
+    return { ok: true };
+  }
+}
+
+function event(seq, overrides = {}) {
+  return {
+    eventId: `ev_${seq}`,
+    seq,
+    type: 'message.created',
+    at: new Date().toISOString(),
+    actor: { id: 'u1', name: 'Анна' },
+    subject: { object: 'message', id: `m_${seq}`, chatId: 'c1' },
+    data: { text: `сообщение ${seq}` },
+    revision: 1,
+    ...overrides
+  };
+}
+
+test('первый старт: стартовый курсор из снимка, история не доставляется', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({ snapshot: { cursor: 42, projects: [{ id: 'p1' }], tasks: [], chats: [], messages: {} } });
+  const adapter = new FakeAdapter();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  await runner.baseline();
+  assert.equal(runner.state.cursor, 42);
+  assert.equal(adapter.delivered.length, 0);
+  assert.ok(fs.existsSync(path.join(dir, 'snapshot.json')));
+  assert.ok(fs.existsSync(path.join(dir, 'state.json')));
+});
+
+test('пакет и курсор сохраняются до доставки: сбой адаптера не теряет события', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 10 },
+    pages: [{ events: [event(11), event(12)], nextCursor: 12, hasMore: false }]
+  });
+  const adapter = new FakeAdapter({ fail: true });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.cursor, 12, 'курсор сохранён вместе с пакетом');
+  assert.equal(runner.state.queue.length, 2);
+  assert.equal(adapter.delivered.length, 0);
+
+  const good = new FakeAdapter();
+  const restarted = new ConnectionRunner({ connection: makeConnection(dir), client: new FakeClient(), adapter: good });
+  assert.equal(restarted.state.queue.length, 2, 'очередь пережила перезапуск');
+  await restarted.deliverAll();
+  assert.deepEqual(good.delivered.map((e) => e.seq), [11, 12]);
+  assert.equal(restarted.state.queue.length, 0);
+});
+
+test('повторная выдача с тем же eventId не дублирует доставку', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [
+      { events: [event(1)], nextCursor: 1, hasMore: false },
+      { events: [event(1)], nextCursor: 1, hasMore: false }
+    ]
+  });
+  const adapter = new FakeAdapter();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  await runner.baseline();
+  await runner.pollOnce();
+  await runner.pollOnce();
+  assert.equal(adapter.delivered.length, 1);
+  assert.equal(runner.state.delivered.ev_1 !== undefined, true);
+});
+
+test('собственное действие помечается по журналу отправок', async () => {
+  const dir = tempDir();
+  const text = 'выложено';
+  const gate = new GateStore(dir);
+  gate.recordSend(sendJournalEntry({ tool: 'send_message', args: { chatId: 'c1', text }, actorId: 'u1' }));
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(5, { data: { text } })], nextCursor: 5, hasMore: false }]
+  });
+  const adapter = new FakeAdapter();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(adapter.delivered[0].isOwnAction, true);
+});
+
+test('read_only: чтение разрешено, запись запрещена', () => {
+  const dir = tempDir();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'read_only' }), client: new FakeClient(), adapter: new FakeAdapter() });
+  assert.equal(runner.evaluate('list_tasks', {}).result, 'allow');
+  assert.throws(() => runner.evaluate('send_message', { chatId: 'c1', text: 'привет' }), (e) => e.code === 'gate_denied');
+});
+
+test('auto: поручение в чате разрешает ответ, чужой чат требует подтверждения', () => {
+  const dir = tempDir();
+  const now = Date.now();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client: new FakeClient(), adapter: new FakeAdapter() });
+  runner.state.instructions = [{
+    kind: 'chat_message', chatId: 'c1', eventId: 'ev_100', at: new Date(now - 1000).toISOString(),
+    type: 'message.created', actorId: 'u1'
+  }];
+  assert.equal(runner.evaluate('send_message', { chatId: 'c1', text: 'ответ' }).result, 'allow');
+  let approvalId = null;
+  try {
+    runner.evaluate('send_message', { chatId: 'c2', text: 'ответ' });
+    assert.fail('ожидалось подтверждение');
+  } catch (e) {
+    assert.equal(e.code, 'gate_ask');
+    approvalId = e.approvalId;
+  }
+  runner.approve(approvalId);
+  assert.equal(runner.evaluate('send_message', { chatId: 'c2', text: 'ответ' }).result, 'allow');
+  assert.throws(
+    () => runner.evaluate('send_message', { chatId: 'c2', text: 'другой текст' }),
+    (e) => e.code === 'gate_ask',
+    'изменение аргументов требует новой проверки'
+  );
+});
+
+test('full: неизвестный инструмент разрешён, права проверяет сервер', () => {
+  const dir = tempDir();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'full' }), client: new FakeClient(), adapter: new FakeAdapter() });
+  assert.equal(runner.evaluate('frobnicate', {}).result, 'allow');
+});
+
+test('истёкший курсор: снимок, фиксация пропуска, продолжение', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({ snapshot: { cursor: 50, projects: [], tasks: [], chats: [], messages: {} } });
+  const adapter = new FakeAdapter();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  runner.state.cursor = 10;
+  runner.save();
+  await runner.recoverExpiredCursor(new HilowError('Курсор истёк', { code: 'cursor_expired' }));
+  assert.equal(runner.state.cursor, 50);
+  assert.deepEqual(runner.state.gap.from, 10);
+  assert.deepEqual(runner.state.gap.to, 50);
+  assert.equal(adapter.delivered.length, 1);
+  assert.equal(adapter.delivered[0].type, 'connector.gap');
+  assert.equal(adapter.delivered[0].data.missed, true);
+});
+
+test('wait_for_events получает сохранённый курсор после перезапуска', async () => {
+  const dir = tempDir();
+  const first = new FakeClient({ snapshot: { cursor: 7 }, pages: [{ events: [event(8)], nextCursor: 8, hasMore: false }] });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client: first, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  const second = new FakeClient();
+  const restarted = new ConnectionRunner({ connection: makeConnection(dir), client: second, adapter: new FakeAdapter() });
+  await restarted.pollOnce();
+  assert.equal(second.polls[0], 8);
+});
+
+test('sha256 стабилен для журнала отправок', () => {
+  assert.equal(sha256('текст'), sha256('текст'));
+  assert.notEqual(sha256('текст'), sha256('текст '));
+});

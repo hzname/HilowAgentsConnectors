@@ -1,0 +1,373 @@
+/* Коннектор: подключения, очередь, доставка, восстановление.
+   Лицензия HilowAgentsConnectors License 1.0 (LicenseRef-HAC-1.0). */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureDir, readJson, writeJsonAtomic, nowIso, sleep, createLogger } from './store.mjs';
+import { HilowMcpClient, HilowError, argsFingerprint } from './hilow.mjs';
+import { GateStore } from './gate-store.mjs';
+import { evaluateGate, instructionFromEvent, markOwnActions, sendJournalEntry, decisionRecord } from './gate.mjs';
+
+const MAX_DELIVERED = 10000;
+const MAX_INSTRUCTIONS = 200;
+
+function emptyState(connectionId, mcpUrl) {
+  return {
+    connectionId,
+    mcpUrl,
+    cursor: null,
+    queue: [],
+    delivered: {},
+    instructions: [],
+    gap: null,
+    lastError: null,
+    lastPollAt: null,
+    lastDeliveryAt: null,
+    recipientAvailable: null,
+    snapshotAt: null,
+    baselinedAt: null,
+    updatedAt: null
+  };
+}
+
+export class SpoolAdapter {
+  constructor({ dir }) {
+    this.kind = 'spool';
+    this.dir = dir;
+  }
+
+  async available() {
+    try {
+      ensureDir(this.dir);
+      fs.accessSync(this.dir, fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async deliver(envelope) {
+    const seq = String(envelope.event.seq ?? 0).padStart(12, '0');
+    const name = `${seq}-${envelope.event.eventId}.json`;
+    const file = path.join(this.dir, name);
+    if (fs.existsSync(file)) return { ok: true, file, duplicate: true };
+    writeJsonAtomic(file, envelope);
+    return { ok: true, file };
+  }
+}
+
+export class HttpAdapter {
+  constructor({ url, headers = {}, timeoutMs = 15000 }) {
+    this.kind = 'http';
+    this.url = url;
+    this.headers = headers;
+    this.timeoutMs = timeoutMs;
+  }
+
+  async available() {
+    return true;
+  }
+
+  async deliver(envelope) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await fetch(this.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.headers },
+        body: JSON.stringify(envelope),
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`получатель ответил HTTP ${res.status}`);
+      return { ok: true };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function createAdapter(connection) {
+  if (connection.adapter.kind === 'http') return new HttpAdapter(connection.adapter);
+  return new SpoolAdapter(connection.adapter);
+}
+
+export class ConnectionRunner {
+  constructor({ connection, client, adapter, logger = createLogger(), now = () => Date.now() }) {
+    this.connection = connection;
+    this.client = client;
+    this.adapter = adapter;
+    this.logger = logger;
+    this.now = now;
+    this.stateFile = path.join(connection.stateDir, 'state.json');
+    this.snapshotFile = path.join(connection.stateDir, 'snapshot.json');
+    this.state = readJson(this.stateFile, null) || emptyState(connection.connectionId, connection.mcpUrl);
+    this.gate = new GateStore(connection.stateDir);
+    if (this.state.mcpUrl !== connection.mcpUrl) {
+      this.logger.warn(`${connection.connectionId}: сменился mcpUrl, копия прежнего состояния сохранена`);
+      writeJsonAtomic(path.join(connection.stateDir, `state-${Date.now()}.json`), this.state);
+      this.state = emptyState(connection.connectionId, connection.mcpUrl);
+    }
+  }
+
+  save() {
+    this.state.updatedAt = nowIso();
+    if (Object.keys(this.state.delivered).length > MAX_DELIVERED) {
+      const entries = Object.entries(this.state.delivered).slice(-MAX_DELIVERED);
+      this.state.delivered = Object.fromEntries(entries);
+    }
+    if (this.state.instructions.length > MAX_INSTRUCTIONS) this.state.instructions = this.state.instructions.slice(-MAX_INSTRUCTIONS);
+    writeJsonAtomic(this.stateFile, this.state);
+  }
+
+  /** Первый старт: стартовый курсор из снимка; история не доставляется. */
+  async baseline() {
+    const snapshot = await this.client.getSnapshot();
+    const cursor = Number(snapshot?.cursor) || 0;
+    writeJsonAtomic(this.snapshotFile, { at: nowIso(), cursor, snapshot });
+    this.state.cursor = cursor;
+    this.state.snapshotAt = nowIso();
+    this.state.baselinedAt = nowIso();
+    this.state.gap = null;
+    this.save();
+    this.logger.info(`${this.connection.connectionId}: стартовый курсор ${cursor} (история отделена)`);
+    return cursor;
+  }
+
+  /** Один цикл: получить пакет, сохранить пакет и курсор одной записью, доставить. */
+  async pollOnce() {
+    if (this.state.cursor == null) await this.baseline();
+    const before = this.state.cursor;
+    const page = await this.client.waitForEvents(this.state.cursor, this.connection.poll);
+    this.state.lastPollAt = nowIso();
+    const incoming = Array.isArray(page?.events) ? page.events : [];
+    const fresh = incoming.filter((event) => event && event.eventId && !this.state.delivered[event.eventId]
+      && !this.state.queue.some((queued) => queued.eventId === event.eventId));
+    if (fresh.length) {
+      const marked = markOwnActions(fresh, this.gate.recentSends(), { now: this.now() });
+      for (const event of marked) {
+        this.state.queue.push(event);
+        const instruction = instructionFromEvent(event);
+        if (instruction) this.state.instructions.push(instruction);
+      }
+      this.state.queue.sort((a, b) => Number(a.seq) - Number(b.seq));
+    }
+    const next = Number(page?.nextCursor);
+    if (Number.isFinite(next) && next > this.state.cursor) this.state.cursor = next;
+    else if (fresh.length) this.state.cursor = Math.max(this.state.cursor, ...fresh.map((event) => Number(event.seq) || 0));
+    if (fresh.length || next !== before) this.save();
+    await this.deliverAll();
+    return fresh.length;
+  }
+
+  /** Доставка в порядке очереди. Запись из очереди — после подтверждения адаптера. */
+  async deliverAll() {
+    let changed = false;
+    while (this.state.queue.length) {
+      const available = await this.adapter.available();
+      this.state.recipientAvailable = available;
+      if (!available) {
+        this.state.lastError = 'получатель недоступен';
+        changed = true;
+        break;
+      }
+      const event = this.state.queue[0];
+      const envelope = {
+        connectionId: this.connection.connectionId,
+        target: this.connection.target,
+        deliveredAt: nowIso(),
+        event
+      };
+      try {
+        await this.adapter.deliver(envelope);
+      } catch (e) {
+        this.state.lastError = `доставка ${event.eventId}: ${e.message}`;
+        this.state.recipientAvailable = false;
+        changed = true;
+        break;
+      }
+      this.state.queue.shift();
+      this.state.delivered[event.eventId] = nowIso();
+      this.state.lastDeliveryAt = nowIso();
+      this.state.lastError = null;
+      changed = true;
+    }
+    if (changed) this.save();
+  }
+
+  /** Истёкший курсор: снимок, фиксация пропуска, продолжение с курсора снимка. */
+  async recoverExpiredCursor(error) {
+    const from = this.state.cursor;
+    const snapshot = await this.client.getSnapshot();
+    const cursor = Number(snapshot?.cursor) || 0;
+    writeJsonAtomic(this.snapshotFile, { at: nowIso(), cursor, snapshot, recoveredFrom: from });
+    this.state.cursor = cursor;
+    this.state.snapshotAt = nowIso();
+    this.state.gap = { from, to: cursor, at: nowIso(), reason: error?.message || 'cursor_expired' };
+    this.state.instructions = [];
+    const event = {
+      eventId: `gap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      seq: cursor,
+      type: 'connector.gap',
+      at: nowIso(),
+      actor: { id: null, name: 'Коннектор' },
+      subject: { object: 'connector', id: this.connection.connectionId },
+      data: { from, to: cursor, missed: true, reason: this.state.gap.reason },
+      revision: 1
+    };
+    this.state.queue.push(event);
+    this.save();
+    this.logger.warn(`${this.connection.connectionId}: курсор истёк (${from} → ${cursor}), состояние восстановлено снимком`);
+    await this.deliverAll();
+    return cursor;
+  }
+
+  async run({ signal = null, once = false } = {}) {
+    if (this.state.cursor == null) await this.baseline();
+    let backoff = 1000;
+    while (!signal?.aborted) {
+      try {
+        await this.pollOnce();
+        backoff = 1000;
+        if (once) break;
+        await sleep(this.connection.poll.minIntervalMs);
+      } catch (e) {
+        if (e instanceof HilowError && e.cursorExpired) {
+          await this.recoverExpiredCursor(e);
+          continue;
+        }
+        this.state.lastError = e.message;
+        this.save();
+        this.logger.error(`${this.connection.connectionId}: ${e.message}`);
+        if (once) throw e;
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, this.connection.poll.backoffMaxMs);
+      }
+    }
+  }
+
+  /** Перечитать поручения из файла состояния: прокси и насос — разные процессы. */
+  refreshInstructions() {
+    const fresh = readJson(this.stateFile, null);
+    if (fresh && Array.isArray(fresh.instructions)) this.state.instructions = fresh.instructions;
+  }
+
+  /** Решение Gate с записью в журнал. Бросает gate_denied или gate_ask. */
+  evaluate(tool, args = {}) {
+    const decision = evaluateGate({
+      mode: this.connection.gate,
+      tool,
+      args,
+      instructions: this.state.instructions,
+      approvals: this.gate.data.approvals,
+      windowMs: this.connection.autoWindowMinutes * 60 * 1000,
+      now: this.now()
+    });
+    this.gate.recordDecision(decisionRecord({ connectionId: this.connection.connectionId, mode: this.connection.gate, tool, args, decision }));
+    if (decision.result === 'deny') {
+      throw new HilowError(`Gate запретил ${tool}: ${decision.reason}`, { code: 'gate_denied' });
+    }
+    if (decision.result === 'ask') {
+      const approval = this.gate.createApproval({
+        tool,
+        argsFingerprint: argsFingerprint(args),
+        reason: decision.reason,
+        summary: { subject: args?.chatId || args?.taskId || args?.routeId || null }
+      });
+      const error = new HilowError(`Gate: нужно подтверждение ${approval.id} — ${decision.reason}`, { code: 'gate_ask' });
+      error.approvalId = approval.id;
+      throw error;
+    }
+    return decision;
+  }
+
+  async call(tool, args = {}) {
+    const decision = this.evaluate(tool, args);
+    const result = await this.client.callTool(tool, args);
+    if (decision.write) this.gate.recordSend(sendJournalEntry({ tool, args, actorId: this.client.userId || null }));
+    return { result, decision };
+  }
+
+  approve(id, options) {
+    return this.gate.decide(id, 'approved', options);
+  }
+
+  deny(id) {
+    return this.gate.decide(id, 'denied');
+  }
+
+  status() {
+    return {
+      connectionId: this.connection.connectionId,
+      enabled: this.connection.enabled,
+      mcpUrl: this.connection.mcpUrl,
+      target: this.connection.target,
+      adapter: this.adapter.kind,
+      gate: this.connection.gate,
+      cursor: this.state.cursor,
+      queue: this.state.queue.length,
+      recipientAvailable: this.state.recipientAvailable,
+      lastPollAt: this.state.lastPollAt,
+      lastDeliveryAt: this.state.lastDeliveryAt,
+      lastError: this.state.lastError,
+      gap: this.state.gap,
+      snapshotAt: this.state.snapshotAt,
+      pendingApprovals: this.gate.pending().length
+    };
+  }
+}
+
+export class Connector {
+  constructor({ config, clientFactory, adapterFactory, logger = createLogger() }) {
+    this.config = config;
+    this.logger = logger;
+    this.runners = config.connections.map((connection) => new ConnectionRunner({
+      connection,
+      client: (clientFactory || ((item) => new HilowMcpClient({ mcpUrl: item.mcpUrl, token: item.token })))(connection),
+      adapter: (adapterFactory || createAdapter)(connection),
+      logger
+    }));
+  }
+
+  async init() {
+    for (const runner of this.runners) {
+      if (runner.state.cursor == null) await runner.baseline();
+    }
+  }
+
+  async run({ once = false, signal = null } = {}) {
+    const active = this.runners.filter((runner) => runner.connection.enabled);
+    await Promise.all(active.map((runner) => runner.run({ once, signal })));
+  }
+
+  status() {
+    return this.runners.map((runner) => runner.status());
+  }
+
+  runner(connectionId) {
+    const runner = this.runners.find((item) => item.connection.connectionId === connectionId);
+    if (!runner) throw new Error(`Подключение ${connectionId} не найдено`);
+    return runner;
+  }
+
+  async call(connectionId, tool, args) {
+    return this.runner(connectionId).call(tool, args);
+  }
+
+  approve(id, options) {
+    for (const runner of this.runners) {
+      if (runner.gate.data.approvals.some((item) => item.id === id)) return runner.approve(id, options);
+    }
+    throw new Error(`Подтверждение ${id} не найдено`);
+  }
+
+  deny(id) {
+    for (const runner of this.runners) {
+      if (runner.gate.data.approvals.some((item) => item.id === id)) return runner.deny(id);
+    }
+    throw new Error(`Подтверждение ${id} не найдено`);
+  }
+}
+
+export function defaultStateDir(configPath) {
+  return path.resolve(path.dirname(configPath), 'state');
+}

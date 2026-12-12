@@ -1,0 +1,21 @@
+{
+  "name": "hilow-agent-connector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Референсный коннектор HiLow: журнал событий, доставка получателю, клиентский Gate.",
+  "license": "LicenseRef-HAC-1.0",
+  "bin": {
+    "hilow-connector": "src/cli.mjs",
+    "hilow-connector-gate": "src/proxy.mjs"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs run --config config.json",
+    "status": "node src/cli.mjs status --config config.json",
+    "proxy": "node src/proxy.mjs --config config.json --connection work",
+    "test": "node --test test/unit.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
