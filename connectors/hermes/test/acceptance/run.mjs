@@ -544,6 +544,42 @@ scenario('S13', 'Лента проекта и коннектор', async (t) => 
   t.eq(delivered.find((event) => event.eventId === emitted.eventId).seq, feed.events.find((event) => event.eventId === emitted.eventId).seq, 'номер события совпадает');
 });
 
+scenario('S14', 'Отзыв доступа к подключению', async (t) => {
+  const mock = await startMockHilow();
+  t.onCleanup(() => mock.close());
+  const receiver = await startReceiver({ failFirst: 1 });
+  t.onCleanup(() => receiver.close());
+  const configFile = writeConfig(t.dir, [
+    { id: 'work', url: mock.url, tokenFile: writeToken(t.dir, 'token-r.txt', 'tok_anna'), gate: 'read_only', adapter: { kind: 'http', url: receiver.url, timeoutMs: 3000 } }
+  ]);
+  const connector = openConnector(configFile);
+  await baseline(connector);
+  const runner = connector.runner('work');
+  mock.emit({ type: 'message.created', subject: { object: 'message', id: 'm1', chatId: 'c1', projectId: 'p1' }, data: { text: 'до отзыва' } });
+  await runner.pollOnce();
+  t.eq(runner.state.queue.length, 1, 'событие ждёт подтверждения получателя');
+
+  t.step('токен отозван');
+  mock.revoke('tok_anna');
+  let revoked = null;
+  try {
+    await runner.pollOnce();
+  } catch (error) {
+    revoked = error;
+  }
+  t.ok(revoked && revoked.status === 401, 'сервер отказал в доступе (HTTP 401)');
+  t.ok(runner.status().accessRevoked, 'состояние подключения показывает отзыв доступа');
+  t.eq(runner.state.queue.length, 1, 'очередь сохранена, передачи не было');
+  t.eq(receiver.received.length, 0, 'получателю ничего не ушло');
+
+  t.step('права возвращены, перед возобновлением коннектор проверяет их чтением');
+  mock.restore('tok_anna');
+  await runner.pollOnce();
+  t.eq(runner.status().accessRevoked, null, 'отметка отзыва снята после проверки прав');
+  t.eq(receiver.received.map((item) => item.event.subject.id), ['m1'], 'накопленная очередь доставлена после восстановления прав');
+  t.eq(runner.state.queue.length, 0, 'очередь пуста после подтверждения');
+});
+
 scenario('H1', 'Hermes: доставка в занятую сессию', async (t) => {
   const mock = await startMockHilow();
   t.onCleanup(() => mock.close());

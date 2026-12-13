@@ -15,6 +15,13 @@ export class HilowError extends Error {
   get cursorExpired() {
     return this.code === 'cursor_expired' || /курсор.*истек|cursor.*expired/i.test(this.message);
   }
+
+  /* Отзыв или утрата прав токена: сервер отвечает HTTP 401/403 либо ошибкой
+     инструмента с кодом unauthorized/forbidden (контракт, раздел 4.3, пункт 6). */
+  get unauthorized() {
+    if (this.status === 401 || this.status === 403) return true;
+    return ['unauthorized', 'forbidden', 'token_invalid', 'access_revoked'].includes(this.code);
+  }
 }
 
 function parseSse(text) {

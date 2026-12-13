@@ -73,6 +73,7 @@ export async function startMockHilow({ users, projects, tasks, chats, retainFrom
     ],
     messages: {},
     calls: [],
+    revoked: new Set(),
     users: users || {
       tok_anna: { id: 'u1', name: 'Анна', eventTypes: DEFAULT_EVENT_TYPES, write: true, chats: ['c1', 'c2'], projects: ['p1', 'p2'] },
       tok_boris: { id: 'u2', name: 'Борис', eventTypes: DEFAULT_EVENT_TYPES, write: true, chats: ['c2'], projects: ['p2'] },
@@ -226,6 +227,7 @@ export async function startMockHilow({ users, projects, tasks, chats, retainFrom
         const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
         const user = state.users[token];
         if (!user) return json(res, 200, { jsonrpc: '2.0', id, result: toolError({ error: { code: 'unauthorized', message: 'Требуется вход' } }) });
+        if (state.revoked.has(token)) return json(res, 401, { error: 'Токен отозван', code: 'unauthorized' });
         const result = await callTool(message.params?.name, message.params?.arguments || {}, user);
         return json(res, 200, { jsonrpc: '2.0', id, result });
       }
@@ -243,6 +245,8 @@ export async function startMockHilow({ users, projects, tasks, chats, retainFrom
     state,
     emit,
     prune,
+    revoke: (token) => state.revoked.add(token),
+    restore: (token) => state.revoked.delete(token),
     calls: state.calls,
     snapshotFor,
     close: () => new Promise((resolve) => server.close(resolve))

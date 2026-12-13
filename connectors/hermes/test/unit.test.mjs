@@ -33,10 +33,11 @@ function makeConnection(dir, overrides = {}) {
 }
 
 class FakeClient {
-  constructor({ pages = [], snapshot = { cursor: 0, projects: [], tasks: [], chats: [], messages: {} }, errors = [] } = {}) {
+  constructor({ pages = [], snapshot = { cursor: 0, projects: [], tasks: [], chats: [], messages: {} }, errors = [], snapshotErrors = [] } = {}) {
     this.pages = pages.slice();
     this.snapshot = snapshot;
     this.errors = errors.slice();
+    this.snapshotErrors = snapshotErrors.slice();
     this.polls = [];
     this.calls = [];
   }
@@ -49,6 +50,8 @@ class FakeClient {
   }
 
   async getSnapshot() {
+    const error = this.snapshotErrors.shift();
+    if (error) throw error;
     return this.snapshot;
   }
 
@@ -223,6 +226,36 @@ test('истёкший курсор: снимок, фиксация пропус
   assert.equal(adapter.delivered.length, 1);
   assert.equal(adapter.delivered[0].type, 'connector.gap');
   assert.equal(adapter.delivered[0].data.missed, true);
+});
+
+test('отзыв доступа останавливает передачу, возобновление — после проверки прав', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(1)], nextCursor: 1, hasMore: false }]
+  });
+  const failing = new FakeAdapter({ fail: true });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter: failing });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.queue.length, 1, 'событие ждёт подтверждения получателя');
+
+  client.errors.push(new HilowError('Токен недействителен', { status: 401 }));
+  await assert.rejects(() => runner.pollOnce(), (e) => e.status === 401);
+  assert.equal(runner.state.queue.length, 1, 'при отзыве доступа очередь сохранена');
+  assert.equal(runner.status().accessRevoked.status, 401, 'отзыв виден в состоянии подключения');
+
+  client.snapshotErrors.push(new HilowError('Токен недействителен', { status: 401 }));
+  const attemptsBefore = failing.attempts;
+  await assert.rejects(() => runner.pollOnce(), (e) => e.code === 'access_revoked');
+  assert.equal(failing.attempts, attemptsBefore, 'пока права не подтверждены, доставки нет');
+  assert.ok(runner.state.accessRevoked, 'отметка отзыва сохраняется');
+
+  const good = new FakeAdapter();
+  runner.adapter = good;
+  assert.equal(await runner.pollOnce(), 0);
+  assert.equal(runner.state.accessRevoked, null, 'после проверки прав отметка снята');
+  assert.deepEqual(good.delivered.map((e) => e.seq), [1], 'накопленная очередь доставлена');
 });
 
 test('wait_for_events получает сохранённый курсор после перезапуска', async () => {

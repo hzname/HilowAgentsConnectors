@@ -30,6 +30,7 @@ function emptyState(connectionId, mcpUrl) {
     delivered: {},
     instructions: [],
     gap: null,
+    accessRevoked: null,
     lastError: null,
     lastPollAt: null,
     lastDeliveryAt: null,
@@ -114,6 +115,7 @@ export class ConnectionRunner {
     this.gate = new GateStore(connection.stateDir);
     /* Состояние старых версий не знает поля — добавляем без миграции файла. */
     this.state.queuedTargets ||= {};
+    this.state.accessRevoked ??= null;
     if (this.state.mcpUrl !== connection.mcpUrl) {
       this.logger.warn(`${connection.connectionId}: сменился mcpUrl, копия прежнего состояния сохранена`);
       writeJsonAtomic(path.join(connection.stateDir, `state-${Date.now()}.json`), this.state);
@@ -138,7 +140,13 @@ export class ConnectionRunner {
 
   /** Первый старт: стартовый курсор из снимка; история не доставляется. */
   async baseline() {
-    const snapshot = await this.client.getSnapshot();
+    let snapshot;
+    try {
+      snapshot = await this.client.getSnapshot();
+    } catch (e) {
+      if (e instanceof HilowError && e.unauthorized) await this.suspendAccess(e);
+      throw e;
+    }
     const cursor = Number(snapshot?.cursor) || 0;
     writeJsonAtomic(this.snapshotFile, { at: nowIso(), cursor, snapshot });
     this.state.cursor = cursor;
@@ -153,7 +161,22 @@ export class ConnectionRunner {
   /** Один цикл: получить пакет, сохранить пакет и курсор одной записью, доставить. */
   async pollOnce() {
     if (this.state.cursor == null) await this.baseline();
-    const page = await this.client.waitForEvents(this.state.cursor, this.connection.poll);
+    /* Отзыв доступа: пока права не подтверждены чтением, очередь не передаётся.
+       Ошибка уходит вызывающему, чтобы цикл приёма выдержал паузу, а не опрашивал сервер
+       с обычным интервалом. */
+    if (this.state.accessRevoked && !(await this.verifyAccess())) {
+      throw new HilowError(`Доступ отозван: ${this.state.accessRevoked.message}`, {
+        status: this.state.accessRevoked.status || 401,
+        code: 'access_revoked'
+      });
+    }
+    let page;
+    try {
+      page = await this.client.waitForEvents(this.state.cursor, this.connection.poll);
+    } catch (e) {
+      if (e instanceof HilowError && e.unauthorized) await this.suspendAccess(e);
+      throw e;
+    }
     this.state.lastPollAt = nowIso();
     const incoming = Array.isArray(page?.events) ? page.events : [];
     const fresh = incoming.filter((event) => event && event.eventId && !this.state.delivered[event.eventId]
@@ -178,6 +201,40 @@ export class ConnectionRunner {
     this.save();
     await this.deliverAll();
     return fresh.length;
+  }
+
+  /** Отзыв доступа: передача останавливается, очередь сохраняется до проверки прав. */
+  async suspendAccess(error) {
+    const first = !this.state.accessRevoked;
+    this.state.accessRevoked = {
+      at: nowIso(),
+      status: error.status || 0,
+      code: error.code || '',
+      message: error.message
+    };
+    this.state.lastError = `доступ отозван: ${error.message}`;
+    this.save();
+    if (first) {
+      const kind = error.status ? `HTTP ${error.status}` : error.code || 'ошибка доступа';
+      this.logger.warn(`${this.connection.connectionId}: доступ отозван (${kind}); `
+        + `передача остановлена, очередь ${this.state.queue.length}`);
+    }
+  }
+
+  /** Перед возобновлением права проверяются чтением: снимок доступного состояния. */
+  async verifyAccess() {
+    if (!this.state.accessRevoked) return true;
+    try {
+      await this.client.getSnapshot();
+    } catch (e) {
+      if (e instanceof HilowError && e.unauthorized) return false;
+      throw e;
+    }
+    this.state.accessRevoked = null;
+    this.state.lastError = null;
+    this.save();
+    this.logger.info(`${this.connection.connectionId}: доступ восстановлен, передача продолжается`);
+    return true;
   }
 
   /** Обновить поручения по событию: новое поручение добавляется, правка или удаление снимает прежнее. */
@@ -364,6 +421,7 @@ export class ConnectionRunner {
       lastPollAt: this.state.lastPollAt,
       lastDeliveryAt: this.state.lastDeliveryAt,
       lastError: this.state.lastError,
+      accessRevoked: this.state.accessRevoked,
       gap: this.state.gap,
       snapshotAt: this.state.snapshotAt,
       pendingApprovals: this.gate.pending().length
