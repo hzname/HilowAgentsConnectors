@@ -580,6 +580,33 @@ scenario('S14', 'Отзыв доступа к подключению', async (t)
   t.eq(runner.state.queue.length, 0, 'очередь пуста после подтверждения');
 });
 
+scenario('S15', 'Назначение задачи даёт поручение (task.assignee.changed)', async (t) => {
+  const mock = await startMockHilow();
+  t.onCleanup(() => mock.close());
+  const configFile = writeConfig(t.dir, [
+    { id: 'work', url: mock.url, tokenFile: writeToken(t.dir, 'token-as.txt', 'tok_anna'), gate: 'auto' }
+  ]);
+  const pump = openConnector(configFile);
+  await baseline(pump);
+  t.step('назначение: журнал 0.5.20 пишет task.updated, затем task.assignee.changed');
+  mock.emit({ type: 'task.updated', subject: { object: 'task', id: 't1', projectId: 'p1', taskId: 't1' }, data: { assigneeIds: ['u1'] }, revision: 2, actor: { id: 'u1', name: 'Анна' } });
+  mock.emit({ type: 'task.assignee.changed', subject: { object: 'task.assignee', id: 't1', projectId: 'p1', taskId: 't1' }, data: { added: ['u1'], removed: [] }, revision: 2, actor: { id: 'u1', name: 'Анна' } });
+  await pump.runner('work').pollOnce();
+  const proxy = new ProxyClient(configFile, 'work');
+  t.onCleanup(() => proxy.close());
+  const allowed = await proxy.call('update_task', { taskId: 't1', title: 'правка по назначению' });
+  t.ok(!toolPayload(allowed).isError, 'назначение разрешило правку назначенной задачи');
+  const other = await proxy.call('update_task', { taskId: 't2', title: 'правка чужой задачи' });
+  t.eq(toolPayload(other).data.code, 'gate_ask', 'другая задача требует подтверждения');
+
+  t.step('снятие исполнителя поручения не даёт');
+  mock.emit({ type: 'task.updated', subject: { object: 'task', id: 't2', projectId: 'p2', taskId: 't2' }, data: { assigneeIds: [] }, revision: 3, actor: { id: 'u2', name: 'Борис' } });
+  mock.emit({ type: 'task.assignee.changed', subject: { object: 'task.assignee', id: 't2', projectId: 'p2', taskId: 't2' }, data: { added: [], removed: ['u2'] }, revision: 3, actor: { id: 'u2', name: 'Борис' } });
+  await pump.runner('work').pollOnce();
+  const afterRemove = await proxy.call('update_task', { taskId: 't2', title: 'правка после снятия' });
+  t.eq(toolPayload(afterRemove).data.code, 'gate_ask', 'снятие исполнителя прав не выдало');
+});
+
 scenario('H1', 'Hermes: доставка в занятую сессию', async (t) => {
   const mock = await startMockHilow();
   t.onCleanup(() => mock.close());
