@@ -274,3 +274,16 @@ test('решение по подтверждению подхватываетс�
   reader.refresh();
   assert.equal(reader.data.approvals[0].status, 'approved');
 });
+
+test('на простое отметка опроса сохраняется: status после перезапуска знает о связи', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({ snapshot: { cursor: 7 } });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(client.polls.length, 1);
+  assert.ok(runner.state.lastPollAt, 'отметка опроса выставлена');
+  const restarted = new ConnectionRunner({ connection: makeConnection(dir), client: new FakeClient({}), adapter: new FakeAdapter() });
+  assert.equal(restarted.status().lastPollAt, runner.state.lastPollAt, 'отметка пережила перезапуск без новых событий');
+  assert.equal(restarted.status().cursor, 7, 'курсор не сдвинулся на простое');
+});

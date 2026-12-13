@@ -145,7 +145,6 @@ export class ConnectionRunner {
   /** Один цикл: получить пакет, сохранить пакет и курсор одной записью, доставить. */
   async pollOnce() {
     if (this.state.cursor == null) await this.baseline();
-    const before = this.state.cursor;
     const page = await this.client.waitForEvents(this.state.cursor, this.connection.poll);
     this.state.lastPollAt = nowIso();
     const incoming = Array.isArray(page?.events) ? page.events : [];
@@ -162,7 +161,10 @@ export class ConnectionRunner {
     const next = Number(page?.nextCursor);
     if (Number.isFinite(next) && next > this.state.cursor) this.state.cursor = next;
     else if (fresh.length) this.state.cursor = Math.max(this.state.cursor, ...fresh.map((event) => Number(event.seq) || 0));
-    if (fresh.length || next !== before) this.save();
+    /* Отметка опроса — часть состояния связи (раздел 2 контракта). На простое fresh пуст
+       и курсор не двигается, но lastPollAt обязан пережить перезапуск: иначе status
+       показывает «ни разу не опрашивал» при живом опросе. */
+    this.save();
     await this.deliverAll();
     return fresh.length;
   }
