@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConnectionRunner } from '../src/connector.mjs';
+import { ConnectionRunner, Connector } from '../src/connector.mjs';
 import { HilowError } from '../src/hilow.mjs';
 import { GateStore } from '../src/gate-store.mjs';
 import { sendJournalEntry } from '../src/gate.mjs';
@@ -375,4 +375,51 @@ test('журнал решения Gate содержит исходное соб�
   assert.equal(record.eventId, 'ev_100', 'в журнале решений указано событие, выдавшее поручение');
   assert.equal(record.tool, 'send_message');
   assert.equal(record.result, 'allow');
+});
+
+/* Отказ одного подключения не должен задерживать остальные (контракт, раздел 2).
+   Проверяем обе точки: старт процесса и цикл приёма. */
+class BrokenClient {
+  constructor(message = 'токен отозван') { this.message = message; }
+  async getSnapshot() { throw new HilowError(this.message, { status: 401, code: 'unauthorized' }); }
+  async waitForEvents() { throw new HilowError(this.message, { status: 401, code: 'unauthorized' }); }
+}
+
+function twoConnections() {
+  const root = tempDir();
+  const bad = makeConnection(tempDir(), { connectionId: 'bad' });
+  const good = makeConnection(tempDir(), { connectionId: 'good' });
+  const clients = {
+    bad: new BrokenClient(),
+    good: new FakeClient({ pages: [{ events: [event(1)], nextCursor: 1, hasMore: false }], snapshot: { cursor: 0, projects: [], tasks: [], chats: [] } })
+  };
+  const adapters = { bad: new FakeAdapter(), good: new FakeAdapter() };
+  const connector = new Connector({
+    config: { configPath: null, stateDir: root, connections: [bad, good] },
+    clientFactory: (connection) => clients[connection.connectionId],
+    adapterFactory: (connection) => adapters[connection.connectionId]
+  });
+  return { connector, adapters };
+}
+
+test('сбой одного подключения не мешает старту остальных', async () => {
+  const { connector } = twoConnections();
+  const failures = await connector.init();
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].connectionId, 'bad');
+  assert.equal(connector.runner('good').state.cursor, 0, 'здоровое подключение получило стартовый курсор');
+  assert.equal(connector.runner('bad').state.cursor, null, 'сломанное подключение не притворяется готовым');
+  const badStatus = connector.status().find((item) => item.connectionId === 'bad');
+  assert.equal(badStatus.accessRevoked.status, 401, 'причина отказа видна в состоянии подключения');
+});
+
+test('сбой одного подключения не останавливает цикл остальных', async () => {
+  const { connector, adapters } = twoConnections();
+  await connector.init();
+  const results = await connector.run({ once: true });
+  const byId = Object.fromEntries(results.map((item) => [item.connectionId, item]));
+  assert.equal(byId.bad.ok, false, 'сломанное подключение отчиталось об ошибке');
+  assert.equal(byId.good.ok, true, 'здоровое подключение отработало цикл');
+  assert.equal(adapters.good.delivered.length, 1, 'событие здорового подключения доставлено');
+  assert.equal(connector.runner('good').state.delivered.ev_1 != null, true, 'курсор здорового подключения сдвинут');
 });

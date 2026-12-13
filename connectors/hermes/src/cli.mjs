@@ -32,8 +32,10 @@ async function main() {
   }
   if (command === 'once') {
     await connector.init();
-    await connector.run({ once: true });
+    const results = await connector.run({ once: true });
     console.log(JSON.stringify(connector.status(), null, 2));
+    /* Частичный сбой виден и в состоянии подключений, и в коде возврата. */
+    if (results.some((item) => !item.ok)) process.exitCode = 1;
     return;
   }
   if (command === 'status') {

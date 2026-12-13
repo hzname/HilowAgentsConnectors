@@ -326,7 +326,8 @@ export class ConnectionRunner {
   }
 
   async run({ signal = null, once = false } = {}) {
-    if (this.state.cursor == null) await this.baseline();
+    /* Стартовый снимок делается внутри pollOnce и внутри try: недоступный сервер
+       не роняет цикл, а уходит в паузу с нарастанием, как любой другой сбой связи. */
     let backoff = 1000;
     while (!signal?.aborted) {
       try {
@@ -443,10 +444,26 @@ export class Connector {
     }));
   }
 
+  /**
+   * Первый старт каждого подключения. Сбой одного подключения не отменяет старт
+   * остальных (контракт, раздел 2): ошибка записывается в состояние этого подключения,
+   * а его цикл продолжит попытки с паузой.
+   */
   async init() {
+    const failures = [];
     for (const runner of this.runners) {
-      if (runner.state.cursor == null) await runner.baseline();
+      if (runner.state.cursor != null) continue;
+      try {
+        await runner.baseline();
+      } catch (e) {
+        runner.state.lastError = e.message;
+        runner.save();
+        failures.push({ connectionId: runner.connection.connectionId, error: e.message });
+        this.logger.error(`${runner.connection.connectionId}: старт не выполнен — ${e.message}; `
+          + 'остальные подключения работают, это продолжит попытки');
+      }
     }
+    return failures;
   }
 
   /**
@@ -496,7 +513,21 @@ export class Connector {
     timer.unref?.();
     try {
       const active = this.runners.filter((runner) => runner.connection.enabled);
-      await Promise.all(active.map((runner) => runner.run({ once, signal })));
+      /* Ошибка одного подключения остаётся его ошибкой: остальные продолжают работу. */
+      const results = await Promise.all(active.map(async (runner) => {
+        try {
+          await runner.run({ once, signal });
+          return { connectionId: runner.connection.connectionId, ok: true };
+        } catch (e) {
+          runner.state.lastError = e.message;
+          runner.save();
+          this.logger.error(`${runner.connection.connectionId}: цикл остановлен — ${e.message}; `
+            + 'другие подключения продолжают работу');
+          return { connectionId: runner.connection.connectionId, ok: false, error: e.message };
+        }
+      }));
+      this.lastRun = results;
+      return results;
     } finally {
       clearInterval(timer);
     }
