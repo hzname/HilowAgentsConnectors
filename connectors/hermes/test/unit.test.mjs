@@ -167,6 +167,14 @@ test('read_only: чтение разрешено, запись запрещен�
   assert.throws(() => runner.evaluate('send_message', { chatId: 'c1', text: 'привет' }), (e) => e.code === 'gate_denied');
 });
 
+test('read_only: чтение разрешено и для инструментов без читаемого префикса', () => {
+  const dir = tempDir();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'read_only' }), client: new FakeClient(), adapter: new FakeAdapter() });
+  for (const tool of ['search', 'project_report', 'file_versions']) {
+    assert.equal(runner.evaluate(tool, {}).result, 'allow', tool + ' — чтение');
+  }
+});
+
 test('auto: поручение в чате разрешает ответ, чужой чат требует подтверждения', () => {
   const dir = tempDir();
   const now = Date.now();

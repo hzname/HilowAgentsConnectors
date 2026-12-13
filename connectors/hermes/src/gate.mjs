@@ -5,6 +5,9 @@ import { sha256 } from './store.mjs';
 import { argsFingerprint } from './hilow.mjs';
 
 const READ_PREFIXES = ['list_', 'get_', 'search_', 'read_', 'wait_', 'find_', 'export_', 'connector_status'];
+/* Инструменты чтения, не попадающие под префиксы списков: без явного перечисления они
+   считались неизвестными — в read_only блокировались, хотя это чтение. */
+const READ_TOOLS = new Set(['search', 'project_report', 'file_versions']);
 const WRITE_PREFIXES = ['create_', 'update_', 'delete_', 'move_', 'send_', 'upload_', 'add_', 'remove_',
   'set_', 'rename_', 'reorder_', 'assign_', 'archive_', 'restore_', 'copy_', 'import_', 'start_',
   'stop_', 'log_', 'merge_', 'change_', 'decide_', 'request_', 'mark_', 'file_', 'recreate_', 'purge_'];
@@ -12,6 +15,7 @@ const WRITE_PREFIXES = ['create_', 'update_', 'delete_', 'move_', 'send_', 'uplo
 /** read | write | unknown. Незнакомый инструмент не считается чтением. */
 export function classifyTool(name) {
   const tool = String(name || '');
+  if (READ_TOOLS.has(tool)) return 'read';
   if (READ_PREFIXES.some((prefix) => tool === prefix || tool.startsWith(prefix))) return 'read';
   if (WRITE_PREFIXES.some((prefix) => tool.startsWith(prefix))) return 'write';
   return 'unknown';
