@@ -39,7 +39,14 @@ export function instructionFromEvent(event) {
   if (event.type === 'message.created' && (subject.chatId || subject.taskId)) {
     return { ...base, kind: 'chat_message', chatId: subject.chatId || null, taskId: subject.taskId || null, messageId: subject.id || null };
   }
-  if ((event.type === 'task.created' || event.type === 'task.assigned') && subject.taskId) {
+  /* Назначение задачи в матрице событий — task.assignee.changed (docs/EVENTS.md,
+     объект task.assignee); имя task.assigned осталось от ранних серверов и
+     поддерживается как совместимый вариант. Поручение даёт добавление исполнителя:
+     событие только с removed[] прав на задачу не выдаёт. */
+  const assigneeAdded = event.type !== 'task.assignee.changed'
+    || !Array.isArray(event.data?.added)
+    || event.data.added.length > 0;
+  if ((event.type === 'task.created' || event.type === 'task.assigned' || event.type === 'task.assignee.changed') && subject.taskId && assigneeAdded) {
     return { ...base, kind: 'task', taskId: subject.taskId, chatId: subject.chatId || null };
   }
   if (event.type === 'approval.requested' && (subject.routeId || subject.id)) {

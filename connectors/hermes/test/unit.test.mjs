@@ -527,3 +527,40 @@ test('событие с устаревшей ревизией не достав�
   const restarted = new ConnectionRunner({ connection: makeConnection(dir), client: new FakeClient({}), adapter: new FakeAdapter() });
   assert.equal(restarted.state.revisions['task:t1'], 6, 'ревизия переживает перезапуск');
 });
+
+/* Назначение задачи приходит событием матрицы task.assignee.changed (docs/EVENTS.md);
+   поручение даёт добавление исполнителя, снятие — нет (раздел 3 контракта). */
+test('auto: назначение задачи событием task.assignee.changed разрешает правки', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(1, {
+      type: 'task.assignee.changed',
+      subject: { object: 'task.assignee', id: 't1', taskId: 't1', projectId: 'p1' },
+      data: { added: ['u_agent'], removed: [] }
+    })], nextCursor: 1, hasMore: false }]
+  });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 1, 'назначение дало поручение');
+  assert.equal(runner.state.instructions[0].taskId, 't1');
+  assert.equal(runner.evaluate('update_task', { taskId: 't1', title: 'правка' }).result, 'allow', 'назначенная задача разрешает правку');
+  assert.throws(() => runner.evaluate('update_task', { taskId: 't2', title: 'правка' }), (e) => e.code === 'gate_ask', 'чужая задача требует подтверждения');
+});
+
+test('auto: снятие исполнителя поручение не выдаёт', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(1, {
+      type: 'task.assignee.changed',
+      subject: { object: 'task.assignee', id: 't1', taskId: 't1', projectId: 'p1' },
+      data: { added: [], removed: ['u_agent'] }
+    })], nextCursor: 1, hasMore: false }]
+  });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 0, 'снятие исполнителя не даёт прав');
+});
