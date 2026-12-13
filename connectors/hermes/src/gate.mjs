@@ -106,15 +106,20 @@ export function evaluateGate({ mode, tool, args = {}, instructions = [], approva
   return { result: 'ask', reason: 'auto: нет поручения, покрывающего действие', write: true };
 }
 
-/** Пометка собственных действий по журналу отправок. Оценка, а не серверная гарантия. */
+/** Пометка собственных действий по журналу отправок. Оценка, а не серверная гарантия.
+    Ответы в чате задачи приходят без chatId, с taskId (журнал 0.5.19): их сопоставляем
+    с отправками add_comment, иначе собственный комментарий агента выдавал бы себе
+    следующее поручение и цикл не останавливался (решение 14). */
 export function markOwnActions(events, sends, { windowMs = 5 * 60 * 1000, now = Date.now() } = {}) {
   return events.map((event) => {
-    if (event.type !== 'message.created' || !event.subject?.chatId) return event;
+    if (event.type !== 'message.created') return event;
+    const subject = event.subject || {};
     const textHash = sha256(event.data?.text || '');
-    const match = sends.find((send) => send.tool === 'send_message'
-      && send.chatId === event.subject.chatId
+    const match = sends.find((send) => Math.abs(now - Date.parse(send.at)) <= windowMs
       && send.textHash === textHash
-      && Math.abs(now - Date.parse(send.at)) <= windowMs);
+      && (subject.chatId
+        ? send.tool === 'send_message' && send.chatId === subject.chatId
+        : send.tool === 'add_comment' && Boolean(subject.taskId) && send.taskId === subject.taskId));
     return match ? { ...event, isOwnAction: true } : event;
   });
 }

@@ -290,6 +290,40 @@ test('своё действие не создаёт поручения на сл
   assert.equal(runner.state.instructions.length, 0, 'собственное сообщение не расширяет поручение');
 });
 
+/* Комментарий к задаче приходит как message.created с taskId и без chatId.
+   Его тоже нужно сверять с журналом отправок add_comment, иначе свой комментарий
+   агента создаёт себе новое поручение (решение 14, контракт 4.5). */
+test('своё действие в чате задачи помечается по журналу отправок', async () => {
+  const dir = tempDir();
+  const text = 'ответ по задаче';
+  const gate = new GateStore(dir);
+  gate.recordSend(sendJournalEntry({ tool: 'add_comment', args: { taskId: 't1', text }, actorId: 'u1' }));
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(6, { subject: { object: 'message', id: 'm_task_own', taskId: 't1', projectId: 'p1' }, data: { text } })], nextCursor: 6, hasMore: false }]
+  });
+  const adapter = new FakeAdapter();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(adapter.delivered[0].isOwnAction, true);
+});
+
+test('своё сообщение в чате задачи не создаёт поручения', async () => {
+  const dir = tempDir();
+  const text = 'ответ по задаче';
+  const gate = new GateStore(dir);
+  gate.recordSend(sendJournalEntry({ tool: 'add_comment', args: { taskId: 't1', text }, actorId: 'u1' }));
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{ events: [event(7, { subject: { object: 'message', id: 'm_task_own2', taskId: 't1', projectId: 'p1' }, data: { text } })], nextCursor: 7, hasMore: false }]
+  });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 0, 'собственный комментарий не расширяет поручение');
+});
+
 test('правка поручения снимает прежнее разрешение', async () => {
   const dir = tempDir();
   const client = new FakeClient({
