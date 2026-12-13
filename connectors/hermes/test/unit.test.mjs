@@ -63,6 +63,7 @@ class FakeAdapter {
     this.kind = 'fake';
     this.fail = fail;
     this.delivered = [];
+    this.envelopes = [];
     this.attempts = 0;
   }
 
@@ -74,6 +75,7 @@ class FakeAdapter {
     this.attempts += 1;
     if (this.fail) throw new Error('получатель выключен');
     this.delivered.push(envelope.event);
+    this.envelopes.push(envelope);
     return { ok: true };
   }
 }
@@ -294,4 +296,50 @@ test('на простое отметка опроса сохраняется: st
   const restarted = new ConnectionRunner({ connection: makeConnection(dir), client: new FakeClient({}), adapter: new FakeAdapter() });
   assert.equal(restarted.status().lastPollAt, runner.state.lastPollAt, 'отметка пережила перезапуск без новых событий');
   assert.equal(restarted.status().cursor, 7, 'курсор не сдвинулся на простое');
+});
+
+test('новый маршрут применяется к новым событиям, накопленная очередь остаётся на прежнем', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [
+      { events: [event(1)], nextCursor: 1, hasMore: false },
+      { events: [event(2)], nextCursor: 2, hasMore: false }
+    ]
+  });
+  const failing = new FakeAdapter({ fail: true });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter: failing });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.queue.length, 1, 'событие осталось в очереди при сбое получателя');
+
+  runner.connection.target = { type: 'session', id: 'hermes-2' };
+  const good = new FakeAdapter();
+  runner.adapter = good;
+  await runner.deliverAll();
+  assert.equal(good.envelopes.length, 1);
+  assert.equal(good.envelopes[0].target.id, 'hermes-1',
+    'событие, принятое до смены маршрута, уходит на прежний адрес');
+
+  await runner.pollOnce();
+  assert.equal(good.envelopes.length, 2);
+  assert.equal(good.envelopes[1].target.id, 'hermes-2', 'новое событие идёт на новый маршрут');
+  assert.deepEqual(runner.state.queuedTargets, {}, 'отметки маршрутов сняты после доставки');
+});
+
+test('журнал решения Gate содержит исходное событие-основание', async () => {
+  const dir = tempDir();
+  const now = Date.now();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client: new FakeClient(), adapter: new FakeAdapter() });
+  runner.state.instructions = [{
+    kind: 'chat_message', chatId: 'c1', eventId: 'ev_100', at: new Date(now - 1000).toISOString(),
+    type: 'message.created', actorId: 'u1'
+  }];
+  const decision = runner.evaluate('send_message', { chatId: 'c1', text: 'ответ' });
+  assert.equal(decision.result, 'allow');
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'gate.json'), 'utf8'));
+  const record = saved.decisions[saved.decisions.length - 1];
+  assert.equal(record.eventId, 'ev_100', 'в журнале решений указано событие, выдавшее поручение');
+  assert.equal(record.tool, 'send_message');
+  assert.equal(record.result, 'allow');
 });

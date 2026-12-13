@@ -26,6 +26,7 @@ function emptyState(connectionId, mcpUrl) {
     mcpUrl,
     cursor: null,
     queue: [],
+    queuedTargets: {},
     delivered: {},
     instructions: [],
     gap: null,
@@ -111,6 +112,8 @@ export class ConnectionRunner {
     this.snapshotFile = path.join(connection.stateDir, 'snapshot.json');
     this.state = readJson(this.stateFile, null) || emptyState(connection.connectionId, connection.mcpUrl);
     this.gate = new GateStore(connection.stateDir);
+    /* Состояние старых версий не знает поля — добавляем без миграции файла. */
+    this.state.queuedTargets ||= {};
     if (this.state.mcpUrl !== connection.mcpUrl) {
       this.logger.warn(`${connection.connectionId}: сменился mcpUrl, копия прежнего состояния сохранена`);
       writeJsonAtomic(path.join(connection.stateDir, `state-${Date.now()}.json`), this.state);
@@ -120,6 +123,11 @@ export class ConnectionRunner {
 
   save() {
     this.state.updatedAt = nowIso();
+    /* Маршрут хранится только для событий, которые ещё в очереди. */
+    const queuedIds = new Set(this.state.queue.map((item) => item.eventId));
+    for (const key of Object.keys(this.state.queuedTargets)) {
+      if (!queuedIds.has(key)) delete this.state.queuedTargets[key];
+    }
     if (Object.keys(this.state.delivered).length > MAX_DELIVERED) {
       const entries = Object.entries(this.state.delivered).slice(-MAX_DELIVERED);
       this.state.delivered = Object.fromEntries(entries);
@@ -154,6 +162,9 @@ export class ConnectionRunner {
       const marked = markOwnActions(fresh, this.gate.recentSends(), { now: this.now() });
       for (const event of marked) {
         this.state.queue.push(event);
+        /* Маршрут фиксируется на момент приёма: смена получателя не переносит
+           накопленную очередь на новый адрес (контракт, раздел 2). */
+        this.state.queuedTargets[event.eventId] = { ...this.connection.target };
         this.applyInstruction(event);
       }
       this.state.queue.sort((a, b) => Number(a.seq) - Number(b.seq));
@@ -207,7 +218,7 @@ export class ConnectionRunner {
       const event = this.state.queue[0];
       const envelope = {
         connectionId: this.connection.connectionId,
-        target: this.connection.target,
+        target: this.state.queuedTargets[event.eventId] || this.connection.target,
         deliveredAt: nowIso(),
         event
       };
@@ -220,6 +231,7 @@ export class ConnectionRunner {
         break;
       }
       this.state.queue.shift();
+      delete this.state.queuedTargets[event.eventId];
       this.state.delivered[event.eventId] = nowIso();
       this.state.lastDeliveryAt = nowIso();
       this.state.lastError = null;
@@ -249,6 +261,7 @@ export class ConnectionRunner {
       revision: 1
     };
     this.state.queue.push(event);
+    this.state.queuedTargets[event.eventId] = { ...this.connection.target };
     this.save();
     this.logger.warn(`${this.connection.connectionId}: курсор истёк (${from} → ${cursor}), состояние восстановлено снимком`);
     await this.deliverAll();
@@ -297,7 +310,14 @@ export class ConnectionRunner {
       windowMs: this.connection.autoWindowMinutes * 60 * 1000,
       now: this.now()
     });
-    this.gate.recordDecision(decisionRecord({ connectionId: this.connection.connectionId, mode: this.connection.gate, tool, args, decision }));
+    this.gate.recordDecision(decisionRecord({
+      connectionId: this.connection.connectionId,
+      mode: this.connection.gate,
+      tool,
+      args,
+      decision,
+      eventId: decision.basisEventId || null
+    }));
     if (decision.result === 'deny') {
       throw new HilowError(`Gate запретил ${tool}: ${decision.reason}`, { code: 'gate_denied' });
     }
@@ -396,9 +416,15 @@ export class Connector {
         this.logger.warn(`${runner.connection.connectionId}: изменены адрес или токен, нужен перезапуск`);
         continue;
       }
+      const targetChanged = next.target.type !== runner.connection.target.type
+        || next.target.id !== runner.connection.target.id;
       runner.connection.gate = next.gate;
       runner.connection.target = next.target;
       runner.connection.autoWindowMinutes = next.autoWindowMinutes;
+      if (targetChanged) {
+        this.logger.info(`${runner.connection.connectionId}: маршрут изменён на ${next.target.type}:${next.target.id}; `
+          + `новые события пойдут туда, очередь (${runner.state.queue.length}) сохраняет прежний маршрут`);
+      }
     }
     this.logger.info('конфигурация перечитана');
     return fresh;
