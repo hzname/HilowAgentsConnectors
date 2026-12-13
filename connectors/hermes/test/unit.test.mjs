@@ -503,3 +503,27 @@ test('auto: сообщение в чате не расширяет поруче�
   assert.throws(() => runner.evaluate('add_comment', { taskId: 't2', text: 'ответ' }),
     (e) => e.code === 'gate_ask', 'чужая задача требует подтверждения');
 });
+
+
+test('событие с устаревшей ревизией не доставляется: состояние сущности уже новее', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 1, projects: [], tasks: [], chats: [], messages: {} },
+    pages: [
+      { events: [event(2, { type: 'task.updated', subject: { object: 'task', id: 't1' }, revision: 5 })], nextCursor: 2, hasMore: false },
+      { events: [event(3, { type: 'task.updated', subject: { object: 'task', id: 't1' }, revision: 4 })], nextCursor: 3, hasMore: false },
+      { events: [event(4, { type: 'task.updated', subject: { object: 'task', id: 't1' }, revision: 6 })], nextCursor: 4, hasMore: false }
+    ]
+  });
+  const adapter = new FakeAdapter();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir), client, adapter });
+  await runner.baseline();
+  await runner.pollOnce();
+  await runner.pollOnce();
+  await runner.pollOnce();
+  assert.deepEqual(adapter.delivered.map((item) => item.seq), [2, 4], 'ревизия 4 старше 5 — не доставлена, 6 доставлена');
+  assert.equal(runner.state.revisions['task:t1'], 6);
+  assert.equal(runner.state.cursor, 4, 'курсор проходит и устаревшее событие');
+  const restarted = new ConnectionRunner({ connection: makeConnection(dir), client: new FakeClient({}), adapter: new FakeAdapter() });
+  assert.equal(restarted.state.revisions['task:t1'], 6, 'ревизия переживает перезапуск');
+});

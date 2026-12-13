@@ -11,6 +11,7 @@ import { evaluateGate, instructionFromEvent, markOwnActions, sendJournalEntry, d
 
 const MAX_DELIVERED = 10000;
 const MAX_INSTRUCTIONS = 200;
+const MAX_REVISIONS = 5000;
 
 function mtimeOf(file) {
   try {
@@ -28,6 +29,7 @@ function emptyState(connectionId, mcpUrl) {
     queue: [],
     queuedTargets: {},
     delivered: {},
+    revisions: {},
     instructions: [],
     gap: null,
     accessRevoked: null,
@@ -39,6 +41,14 @@ function emptyState(connectionId, mcpUrl) {
     baselinedAt: null,
     updatedAt: null
   };
+}
+
+/** Ключ сущности для сверки revision: объект и его идентификатор из subject. */
+function entityKey(event) {
+  const subject = event?.subject || {};
+  const object = subject.object || String(event?.type || '').split('.')[0] || '';
+  const id = subject.id || subject.taskId || subject.chatId || '';
+  return id ? `${object}:${id}` : '';
 }
 
 export class SpoolAdapter {
@@ -116,6 +126,8 @@ export class ConnectionRunner {
     /* Состояние старых версий не знает поля — добавляем без миграции файла. */
     this.state.queuedTargets ||= {};
     this.state.accessRevoked ??= null;
+    /* Ревизии сущностей: событие старше уже принятого состояния не доставляется. */
+    this.state.revisions ||= {};
     if (this.state.mcpUrl !== connection.mcpUrl) {
       this.logger.warn(`${connection.connectionId}: сменился mcpUrl, копия прежнего состояния сохранена`);
       writeJsonAtomic(path.join(connection.stateDir, `state-${Date.now()}.json`), this.state);
@@ -135,7 +147,19 @@ export class ConnectionRunner {
       this.state.delivered = Object.fromEntries(entries);
     }
     if (this.state.instructions.length > MAX_INSTRUCTIONS) this.state.instructions = this.state.instructions.slice(-MAX_INSTRUCTIONS);
+    if (Object.keys(this.state.revisions).length > MAX_REVISIONS) {
+      const entries = Object.entries(this.state.revisions).slice(-MAX_REVISIONS);
+      this.state.revisions = Object.fromEntries(entries);
+    }
     writeJsonAtomic(this.stateFile, this.state);
+  }
+
+  /** Запоминает ревизию сущности: события с меньшей ревизией — устаревшие. */
+  rememberRevision(event) {
+    const key = entityKey(event);
+    const revision = Number(event?.revision);
+    if (!key || !Number.isFinite(revision)) return;
+    this.state.revisions[key] = Math.max(Number(this.state.revisions[key]) || 0, revision);
   }
 
   /** Первый старт: стартовый курсор из снимка; история не доставляется. */
@@ -179,8 +203,21 @@ export class ConnectionRunner {
     }
     this.state.lastPollAt = nowIso();
     const incoming = Array.isArray(page?.events) ? page.events : [];
-    const fresh = incoming.filter((event) => event && event.eventId && !this.state.delivered[event.eventId]
-      && !this.state.queue.some((queued) => queued.eventId === event.eventId));
+    const fresh = [];
+    for (const event of incoming) {
+      if (!event || !event.eventId) continue;
+      if (this.state.delivered[event.eventId]) continue;
+      if (this.state.queue.some((queued) => queued.eventId === event.eventId)) continue;
+      /* Формат события (docs/EVENTS.md): событие с ревизией ниже уже принятой
+         не доставляется — у клиента состояние новее. */
+      const key = entityKey(event);
+      const revision = Number(event.revision);
+      if (key && Number.isFinite(revision) && Number(this.state.revisions[key]) > revision) {
+        this.logger.warn(`${this.connection.connectionId}: устаревшее событие ${event.eventId} пропущено (revision ${revision} < ${this.state.revisions[key]})`);
+        continue;
+      }
+      fresh.push(event);
+    }
     if (fresh.length) {
       const marked = markOwnActions(fresh, this.gate.recentSends(), { now: this.now() });
       for (const event of marked) {
@@ -189,6 +226,7 @@ export class ConnectionRunner {
            накопленную очередь на новый адрес (контракт, раздел 2). */
         this.state.queuedTargets[event.eventId] = { ...this.connection.target };
         this.applyInstruction(event);
+        this.rememberRevision(event);
       }
       this.state.queue.sort((a, b) => Number(a.seq) - Number(b.seq));
     }
