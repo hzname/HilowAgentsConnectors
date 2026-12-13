@@ -33,8 +33,11 @@ export function instructionFromEvent(event) {
     actorId: event.actor?.id || null,
     actorName: event.actor?.name || ''
   };
-  if (event.type === 'message.created' && subject.chatId) {
-    return { ...base, kind: 'chat_message', chatId: subject.chatId, taskId: subject.taskId || null, messageId: subject.id || null };
+  /* Сообщение в обычном чате приходит с chatId, сообщение в чате задачи — без chatId,
+     с taskId (проверено на журнале HiLow 0.5.19). Оба случая дают поручение ответить
+     в том же месте: сообщением в чат или комментарием к задаче. */
+  if (event.type === 'message.created' && (subject.chatId || subject.taskId)) {
+    return { ...base, kind: 'chat_message', chatId: subject.chatId || null, taskId: subject.taskId || null, messageId: subject.id || null };
   }
   if ((event.type === 'task.created' || event.type === 'task.assigned') && subject.taskId) {
     return { ...base, kind: 'task', taskId: subject.taskId, chatId: subject.chatId || null };
@@ -60,9 +63,11 @@ function instructionMatches(tool, args, instruction, windowMs, now) {
   if (!instruction) return false;
   if (now - Date.parse(instruction.at) > windowMs) return false;
   if (instruction.kind === 'chat_message') {
-    if (tool === 'send_message') return args.chatId === instruction.chatId;
+    if (tool === 'send_message') return Boolean(instruction.chatId) && args.chatId === instruction.chatId;
+    /* Ответ в чате задачи — комментарий к этой задаче. Правка и закрытие задачи
+       из сообщения не следуют: для них контракт (раздел 3) требует отдельного основания. */
+    if (tool === 'add_comment') return Boolean(instruction.taskId) && args.taskId === instruction.taskId;
     if (tool === 'create_task_from_message') return args.messageId === instruction.messageId || args.messageId === instruction.eventId;
-    if (instruction.taskId && args.taskId === instruction.taskId && ['add_comment', 'update_task', 'set_task_fields', 'upload_task_file'].includes(tool)) return true;
     return false;
   }
   if (instruction.kind === 'task') {

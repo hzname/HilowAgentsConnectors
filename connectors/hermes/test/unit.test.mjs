@@ -423,3 +423,49 @@ test('сбой одного подключения не останавливае
   assert.equal(adapters.good.delivered.length, 1, 'событие здорового подключения доставлено');
   assert.equal(connector.runner('good').state.delivered.ev_1 != null, true, 'курсор здорового подключения сдвинут');
 });
+
+/* Сообщение в чате задачи HiLow присылает без chatId, с taskId (журнал 0.5.19).
+   Ответ на него — комментарий к этой задаче; правка задачи из сообщения не следует:
+   для неё контракт (раздел 3) требует отдельного основания. */
+test('auto: сообщение в чате задачи разрешает комментарий, но не правку задачи', async () => {
+  const dir = tempDir();
+  const client = new FakeClient({
+    snapshot: { cursor: 0 },
+    pages: [{
+      events: [event(1, {
+        subject: { object: 'message', id: 'm_task_msg', taskId: 't1', projectId: 'p1' },
+        data: { text: 'ответь по задаче' }
+      })],
+      nextCursor: 1,
+      hasMore: false
+    }]
+  });
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client, adapter: new FakeAdapter() });
+  await runner.baseline();
+  await runner.pollOnce();
+  assert.equal(runner.state.instructions.length, 1, 'поручение из чата задачи получено');
+  assert.equal(runner.state.instructions[0].taskId, 't1');
+  assert.equal(runner.state.instructions[0].chatId, null);
+  assert.equal(runner.evaluate('add_comment', { taskId: 't1', text: 'ответ' }).result, 'allow',
+    'ответ в чате задачи разрешён');
+  assert.throws(() => runner.evaluate('update_task', { taskId: 't1', title: 'закрыть' }),
+    (e) => e.code === 'gate_ask', 'правка задачи из сообщения требует отдельного основания');
+  assert.throws(() => runner.evaluate('add_comment', { taskId: 't2', text: 'ответ' }),
+    (e) => e.code === 'gate_ask', 'чужая задача требует подтверждения');
+});
+
+test('auto: сообщение в чате не расширяет поручение до правки задачи', () => {
+  const dir = tempDir();
+  const now = Date.now();
+  const runner = new ConnectionRunner({ connection: makeConnection(dir, { gate: 'auto' }), client: new FakeClient(), adapter: new FakeAdapter() });
+  runner.state.instructions = [{
+    kind: 'chat_message', chatId: 'c1', taskId: 't1', messageId: 'm1', eventId: 'ev_100',
+    at: new Date(now - 1000).toISOString(), type: 'message.created', actorId: 'u1'
+  }];
+  assert.equal(runner.evaluate('send_message', { chatId: 'c1', text: 'ответ' }).result, 'allow');
+  assert.equal(runner.evaluate('add_comment', { taskId: 't1', text: 'ответ' }).result, 'allow');
+  assert.throws(() => runner.evaluate('update_task', { taskId: 't1', title: 'правка' }),
+    (e) => e.code === 'gate_ask', 'изменение задачи требует отдельного основания');
+  assert.throws(() => runner.evaluate('add_comment', { taskId: 't2', text: 'ответ' }),
+    (e) => e.code === 'gate_ask', 'чужая задача требует подтверждения');
+});
