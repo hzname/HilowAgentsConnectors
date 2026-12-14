@@ -54,7 +54,7 @@ try {
     const found = (after.events || []).find((event) => event.type === 'message.created' && event.data?.text === text);
     check('отправленное сообщение вернулось событием журнала', Boolean(found), found ? `seq=${found.seq}` : 'не найдено за 5 с');
   } else {
-    check('проверка отправки и ленты пропущена: не задан HILOW_TEST_CHAT_ID', true);
+    check('проверка отправки и ленты: не задан HILOW_TEST_CHAT_ID', false);
   }
 } catch (error) {
   check(`прогон прерван: ${error.message}`, false);
