@@ -68,6 +68,30 @@ npm run acceptance:live                            # против прод-HiLow
 node --test dsh-plugin/test/plugin.test.mjs        # плагин: формат, доставка, ожидание сессии
 ```
 
+## MCP DSH через Gate-прокси
+
+Чтобы выбранный в настройках плагина Gate действовал на MCP-инструменты HiLow, строка `mcp-manager` в `~/.dsh/profiles/desktop/cordis.patch.yml` переводится с `streamable-http` на stdio-прокси коннектора (токен остаётся в `tokenRef` коннектора, в профиле не хранится):
+
+```yaml
+- id: mcp-manager
+  config:
+    servers:
+      hilow:
+        transport: stdio
+        command: wsl.exe
+        args:
+          - -e
+          - node
+          - /home/sg/projects/HilowAgentsConnectors/connectors/dsh/src/proxy.mjs
+          - --config
+          - /home/sg/.dsh-connector/config.json
+          - --connection
+          - dsh-main
+        enabled: true
+```
+
+Переключение транспорта требует одного чтения профиля DSH при старте/перезагрузке; после этого Gate перечитывается прокси из общего `settings.json` без перезапуска (`runner.refreshSettings()` в `evaluate`/`status`). В DSH появляется дополнительный инструмент `connector_status`.
+
 ## Лицензия
 
 HilowAgentsConnectors License 1.0, см. `../LICENSE`.
