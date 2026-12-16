@@ -47,3 +47,12 @@ test('resolveSessionId: settings перекрывает config, auto остав�
   }
   assert.equal(resolveSessionId(ctx, { sessionId: 'session-33333333-3333-3333-3333-333333333333' }), 'session-33333333-3333-3333-3333-333333333333');
 });
+
+test('readSettings: без файла берёт Gate из config коннектора', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hilow-connector-config-'));
+  const connectorConfig = path.join(dir, 'config.json');
+  fs.writeFileSync(connectorConfig, JSON.stringify({ connections: [{ connectionId: 'dsh-main', gate: 'auto' }] }));
+  const file = path.join(dir, 'settings.json');
+  const settings = readSettings({ settingsPath: file, connectorConfigPath: connectorConfig });
+  assert.equal(settings.gate, 'auto');
+});

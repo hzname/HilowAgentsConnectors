@@ -25,6 +25,24 @@ export function normalizeSettings(value, base = DEFAULT_SETTINGS) {
   return { sessionId, gate };
 }
 
+function connectorGate(config = {}) {
+  const candidates = [
+    config.connectorConfigPath,
+    process.env.HILOW_CONNECTOR_CONFIG,
+    path.join(os.homedir(), '.dsh-connector', 'config.json')
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.resolve(String(candidate)), 'utf8'));
+      const connection = (parsed.connections || []).find((item) => item.connectionId === 'dsh-main') || (parsed.connections || [])[0];
+      if (GATE_LEVELS.includes(connection?.gate)) return connection.gate;
+    } catch {
+      /* файла нет или он не читается */
+    }
+  }
+  return null;
+}
+
 export function readSettings(config = {}) {
   let parsed = null;
   try {
@@ -32,7 +50,7 @@ export function readSettings(config = {}) {
   } catch {
     /* файла еще нет — используем значения по умолчанию */
   }
-  const base = normalizeSettings(config.initialSettings);
+  const base = normalizeSettings({ ...(config.initialSettings || {}), gate: config.initialSettings?.gate || connectorGate(config) || DEFAULT_SETTINGS.gate });
   return normalizeSettings(parsed, base);
 }
 
