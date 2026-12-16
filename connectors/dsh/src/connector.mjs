@@ -8,6 +8,7 @@ import { HilowMcpClient, HilowError, argsFingerprint } from './hilow.mjs';
 import { loadConfig } from './config.mjs';
 import { GateStore } from './gate-store.mjs';
 import { evaluateGate, instructionFromEvent, markOwnActions, sendJournalEntry, decisionRecord } from './gate.mjs';
+import { applyDshSettings, readDshSettings } from './settings.mjs';
 
 const MAX_DELIVERED = 10000;
 const MAX_INSTRUCTIONS = 200;
@@ -369,6 +370,7 @@ export class ConnectionRunner {
     let backoff = 1000;
     while (!signal?.aborted) {
       try {
+        this.refreshSettings();
         await this.pollOnce();
         backoff = 1000;
         if (once) break;
@@ -394,8 +396,16 @@ export class ConnectionRunner {
     if (fresh && Array.isArray(fresh.instructions)) this.state.instructions = fresh.instructions;
   }
 
+  /** Перечитать общие настройки DSH без перезапуска: Gate и выбранная сессия. */
+  refreshSettings() {
+    if (!this.connection.settingsPath) return;
+    const settings = readDshSettings(this.connection.settingsPath);
+    if (settings) applyDshSettings(this.connection, settings);
+  }
+
   /** Решение Gate с записью в журнал. Бросает gate_denied или gate_ask. */
   evaluate(tool, args = {}) {
+    this.refreshSettings();
     this.gate.refresh();
     const decision = evaluateGate({
       mode: this.connection.gate,
@@ -447,6 +457,7 @@ export class ConnectionRunner {
   }
 
   status() {
+    this.refreshSettings();
     return {
       connectionId: this.connection.connectionId,
       enabled: this.connection.enabled,

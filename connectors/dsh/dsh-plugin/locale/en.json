@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "HiLow Connector",
-    "description": "Delivers HiLow events (tasks, comments, messages) from the connector spool directory into a DSH session: the agent wakes up and receives a batch of events. Settings (dir, session) live in the hilow-connector row config."
+    "description": "Delivers HiLow events (tasks, comments, messages) from the connector spool directory into a DSH session. Delivery session and Gate level are configured with Configure."
   }
 }

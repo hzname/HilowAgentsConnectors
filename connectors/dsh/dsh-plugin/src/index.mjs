@@ -22,6 +22,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { resolveSessionId } from './settings.mjs';
+import { startApiServer } from './server.mjs';
 
 export const name = 'hilow-connector';
 export const inject = ['agents', 'sessions'];
@@ -120,7 +122,7 @@ function moveToProcessed(file, processedDir) {
  */
 export async function deliverPending(ctx, config = {}) {
   const dir = path.resolve(String(config.dir || '.').replace(/^~(?=$|[\\/])/, process.env.HOME || process.env.USERPROFILE || '~'));
-  const sessionId = str(config.sessionId);
+  const sessionId = resolveSessionId(ctx, config, config.sessionId);
   const processedDir = path.resolve(config.processedDir || path.join(dir, 'processed'));
   const maxEvents = Number(config.maxEvents) > 0 ? Number(config.maxEvents) : MAX_EVENTS;
   const maxChars = Number(config.maxChars) > 0 ? Number(config.maxChars) : MAX_CHARS;
@@ -174,12 +176,13 @@ export function apply(ctx, config = {}) {
   const intervalMs = Number(config.intervalMs) > 0 ? Number(config.intervalMs) : 1000;
   let busy = false;
   let lastWarn = 0;
+  const api = startApiServer(ctx, config);
 
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
-      const result = await deliverPending(ctx, config);
+      const result = await deliverPending(ctx, { ...config, useSettings: true });
       if (result.reason && Date.now() - lastWarn > 60000) {
         lastWarn = Date.now();
         if (ctx.logger && typeof ctx.logger.info === 'function') {
@@ -196,10 +199,11 @@ export function apply(ctx, config = {}) {
   const timer = setInterval(tick, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
   const stop = () => clearInterval(timer);
-  if (typeof ctx.on === 'function') ctx.on('dispose', stop);
-  else if (typeof ctx.effect === 'function') ctx.effect(() => stop);
+  const dispose = () => { stop(); void api.close(); };
+  if (typeof ctx.on === 'function') ctx.on('dispose', dispose);
+  else if (typeof ctx.effect === 'function') ctx.effect(() => dispose);
   void tick();
-  return stop;
+  return dispose;
 }
 
 export default { name, inject, apply };

@@ -2,7 +2,7 @@
 
 Cordis-плагин DeepSeek Harness (DSH): доставка событий HiLow из spool-каталога коннектора в сессию агента.
 
-Пакет — бандл DSH (`dsh.bundle.patch` → `cordis.patch.yml`), поэтому виден в интерфейсе DSH (Plugins) как установленный плагин с названием/описанием из `locale/*.json`.
+Пакет — бандл DSH (`dsh.bundle.patch` → `cordis.patch.yml` и `dsh.client` → `client.js`), поэтому виден в интерфейсе DSH (Plugins) как установленный плагин с названием/описанием из `locale/*.json` и кнопкой **Configure** у строки `hilow-connector`.
 
 ## Что делает
 
@@ -10,6 +10,17 @@ Cordis-плагин DeepSeek Harness (DSH): доставка событий HiLo
 - `ctx.agents.get(sessionId)` → `agent.followup(message)` + `ctx.sessions.flush(agent.session)` — ход начинается сразу;
 - доставленные файлы → `<dir>/processed/` (повтор не дублирует);
 - пока сессия не открыта в DSH — файлы ждут в inbox.
+- страница **Configure** показывает живые сессии DSH, текущую открытую сессию, выбор `Авто`/конкретной сессии и уровень Gate; сохраняет их в `~/.dsh/hilow-connector/settings.json`.
+
+## Настройка через Plugins
+
+Откройте **Plugins → @local/dsh-hilow-connector → Configure**. Страница общается с Host-частью через локальный HTTP `http://127.0.0.1:17890/api/hilow-connector` (только loopback, CORS для страницы DSH).
+
+- **Сессия**: `Авто` разрешается Host-плагином по последней открытой сессии из `%APPDATA%/@deepseek-ai/dsh-desktop/Local Storage/leveldb` (последнее вхождение `dsh.sessions.current`), иначе берётся `sessionId` из config строки. Конкретная сессия имеет приоритет.
+- **Gate**: `read_only`, `auto`, `full`. Host-плагин пишет значение в общий файл; коннектор перечитывает его без перезапуска при каждом цикле/вызове Gate.
+- **Файл**: `~/.dsh/hilow-connector/settings.json`, формат `{ "sessionId": "auto" | "session-…", "gate": "read_only" | "auto" | "full" }`. На WSL это `/mnt/c/Users/<user>/.dsh/hilow-connector/settings.json`; путь можно переопределить `HILOW_DSH_SETTINGS` или `settingsPath` в config коннектора.
+- Gate реально ограничивает MCP-запросы только через `proxy.mjs`; перевод `servers.hilow` на Gate-прокси — отдельный шаг.
+- Host-плагин читает `sessionId` из settings на каждом цикле доставки; коннектор — Gate и явный `sessionId` из settings. Изменения применяются без перезапуска (Host — со следующего тика, коннектор — со следующего цикла/вызова).
 
 ## Установка
 
@@ -17,6 +28,8 @@ Cordis-плагин DeepSeek Harness (DSH): доставка событий HiLo
 2. В `~/.dsh/profiles/desktop/package.json`: `dependencies["@local/dsh-hilow-connector"] = "link:…"` и `dsh.profile.bundles += "@local/dsh-hilow-connector"`.
 3. Настройки строки `hilow-connector` — в `cordis.patch.yml` пакета (`dir`, `sessionId`) или переопределением в `~/.dsh/profiles/desktop/cordis.patch.yml` по id.
 4. Перезапуск DSH.
+
+Локальный HTTP API страницы: порт `17890` (переопределяется `apiPort` в config строки `hilow-connector`; клиентская страница использует этот же порт по умолчанию).
 
 ## Параметры config
 

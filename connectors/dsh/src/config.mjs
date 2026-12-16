@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { defaultDshSettingsPath } from './settings.mjs';
 
 export const GATE_MODES = ['read_only', 'auto', 'full'];
 export const TARGET_TYPES = ['session', 'agent', 'orchestrator'];
@@ -80,6 +81,7 @@ export function loadConfig(configPath) {
       ? { kind: 'spool', dir: path.resolve(configDir, adapterRaw.dir || path.join(stateDir, item.connectionId, 'inbox')) }
       : { kind: 'http', url: adapterRaw.url, headers: adapterRaw.headers || {}, timeoutMs: Number(adapterRaw.timeoutMs) || 15000 };
     if (adapter.kind === 'http' && !adapter.url) fail(`У подключения ${label} не задан adapter.url`);
+    const settingsPath = path.resolve(configDir, item.settingsPath || raw.settingsPath || defaultDshSettingsPath());
     return {
       connectionId: item.connectionId,
       mcpUrl: item.mcpUrl,
@@ -95,7 +97,8 @@ export function loadConfig(configPath) {
         backoffMaxMs: Math.max(Number(item.poll?.backoffMaxMs) || 60000, 1000)
       },
       autoWindowMinutes: Math.max(Number(item.autoWindowMinutes) || 120, 1),
-      stateDir: path.resolve(stateDir, item.connectionId)
+      stateDir: path.resolve(stateDir, item.connectionId),
+      settingsPath
     };
   });
 

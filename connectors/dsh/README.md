@@ -39,6 +39,7 @@ HiLow (MCP wait_for_events) → коннектор (очередь, курсор
 ```
 
 - `target.id` — id сессии DSH; он же `sessionId` в конфиге плагина. Пока сессия не открыта в DSH, файлы ждут в inbox и доставляются, когда агент появится.
+- Настройки страницы **Configure** в DSH (`~/.dsh/hilow-connector/settings.json`) перекрывают `sessionId` (кроме `auto`) и `gate` подключения; коннектор перечитывает файл без перезапуска. `auto` разрешает Host-плагин по последней открытой сессии DSH.
 - Плагин берёт агента через `ctx.agents.get(sessionId)`, строит user-сообщение с источником `plugin:hilow-connector` (producer-owned kind, формат сессии v4), вызывает `agent.followup(message)` (будит драйвер: ход начинается сразу) и `ctx.sessions.flush(agent.session)`. Доставленные файлы переносятся в `<dir>/processed/` — повтор не дублирует события (имя файла содержит seq и eventId).
 
 ## Установка плагина в DSH
