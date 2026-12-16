@@ -89,11 +89,6 @@ window.__ModuleLoader__.load({
         }
       };
 
-      if (props.view === 'summary') {
-        return h('div', null, data?.settings?.sessionId === 'auto'
-          ? t('auto')
-          : (data?.settings?.sessionId || t('loading')));
-      }
       if (!data) {
         return h('div', { style: { padding: 16 } }, error || t('loading'));
       }
@@ -155,6 +150,10 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config',
           key: '@local/dsh-hilow-connector#hilow-connector'
+        }, PageWithT));
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: '@local/dsh-hilow-connector'
         }, PageWithT));
       }
     };

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-hilow-connector",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Cordis-плагин DeepSeek Harness: доставка событий HiLow из spool-каталога коннектора в сессию агента (followup + flush).",
