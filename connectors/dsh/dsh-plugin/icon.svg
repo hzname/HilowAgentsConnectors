@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="HiLow connector">
+  <rect x="4" y="14" width="12" height="8" rx="2" fill="#1d4ed8"/>
+  <rect x="20" y="14" width="12" height="8" rx="2" fill="#0f766e"/>
+  <circle cx="18" cy="18" r="2.2" fill="#111827"/>
+  <path d="M18 5v8M18 23v8" stroke="#111827" stroke-width="2" stroke-linecap="round"/>
+  <path d="M13 5h10M13 31h10" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round"/>
+</svg>

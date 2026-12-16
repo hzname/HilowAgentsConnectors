@@ -1,0 +1,6 @@
+- insert:
+    - id: hilow-connector
+      name: '@local/dsh-hilow-connector'
+      config:
+        dir: 'C:/Users/Lenovo/.dsh/hilow-connector/inbox'
+        sessionId: 'session-07f13a71-9d0a-4b84-a19b-4ca760687871'
