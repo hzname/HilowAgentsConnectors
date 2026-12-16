@@ -81,7 +81,10 @@ export function loadConfig(configPath) {
       ? { kind: 'spool', dir: path.resolve(configDir, adapterRaw.dir || path.join(stateDir, item.connectionId, 'inbox')) }
       : { kind: 'http', url: adapterRaw.url, headers: adapterRaw.headers || {}, timeoutMs: Number(adapterRaw.timeoutMs) || 15000 };
     if (adapter.kind === 'http' && !adapter.url) fail(`У подключения ${label} не задан adapter.url`);
-    const settingsPath = path.resolve(configDir, item.settingsPath || raw.settingsPath || defaultDshSettingsPath());
+    const explicitSettings = item.settingsPath || raw.settingsPath || process.env.HILOW_DSH_SETTINGS;
+    const settingsPath = explicitSettings
+      ? path.resolve(configDir, explicitSettings)
+      : (item.connectionId === 'dsh-main' ? defaultDshSettingsPath() : null);
     return {
       connectionId: item.connectionId,
       mcpUrl: item.mcpUrl,
