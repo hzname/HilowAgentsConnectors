@@ -9,22 +9,59 @@ import crypto from 'node:crypto';
 
 export const DEFAULT_EVENT_TYPES = [
   'message.created', 'message.updated', 'message.deleted',
-  'chat_member.added', 'chat_member.removed',
-  'attachment.added', 'attachment.deleted',
+  'attachment.added', 'attachment.updated',
   'task.created', 'task.updated', 'task.moved', 'task.deleted', 'task.assignee.changed'
 ];
 
 const TOOL_SCHEMAS = {
-  wait_for_events: { type: 'object', properties: { cursor: { type: 'number' }, timeoutSeconds: { type: 'number' }, limit: { type: 'number' } } },
-  get_snapshot: { type: 'object', properties: {} },
-  list_projects: { type: 'object', properties: {} },
-  list_tasks: { type: 'object', properties: { projectId: { type: 'string' } } },
-  get_task: { type: 'object', properties: { taskId: { type: 'string' } } },
-  send_message: { type: 'object', properties: { chatId: { type: 'string' }, text: { type: 'string' } }, required: ['chatId', 'text'] },
-  add_comment: { type: 'object', properties: { taskId: { type: 'string' }, text: { type: 'string' } }, required: ['taskId', 'text'] },
-  update_task: { type: 'object', properties: { taskId: { type: 'string' }, title: { type: 'string' } }, required: ['taskId'] },
-  create_task: { type: 'object', properties: { projectId: { type: 'string' }, title: { type: 'string' } }, required: ['title'] },
-  decide_approval: { type: 'object', properties: { routeId: { type: 'string' }, decision: { type: 'string' } }, required: ['routeId', 'decision'] }
+  "list_projects": {"type":"object","properties":{}},
+  "get_workflow": {"type":"object","properties":{"projectId":{"type":"string"}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "update_workflow": {"type":"object","properties":{"projectId":{"type":"string"},"workflow":{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{}}},"required":["projectId","workflow"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_tasks": {"type":"object","properties":{"projectId":{"type":"string"},"boardId":{"type":"string"},"columnId":{"type":"string"},"q":{"type":"string"},"assigneeId":{"description":"ID пользователя или me","type":"string"},"overdue":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":500},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"sort":{"type":"string","enum":["order","deadline","updated","title","priority"]}},"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_task": {"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_task_timeline": {"type":"object","properties":{"taskId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_project_feed": {"type":"object","properties":{"projectId":{"type":"string"},"type":{"type":"string"},"actorId":{"type":"string"},"taskId":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"q":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_task": {"type":"object","properties":{"boardId":{"description":"Нужен, если не указан parentId","type":"string"},"columnId":{"type":"string"},"parentId":{"description":"ID родительской задачи; создаёт подзадачу","type":"string"},"title":{"type":"string","minLength":1},"description":{"type":"string"},"assigneeIds":{"type":"array","items":{"type":"string"}},"deadline":{"description":"ISO-дата","type":"string"}},"required":["title"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_subtasks": {"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "update_task": {"type":"object","properties":{"taskId":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"priority":{"type":"string","enum":["low","normal","high","critical"]},"deadline":{"type":["string","null"]},"assigneeIds":{"type":"array","items":{"type":"string"}},"version":{"type":"integer","minimum":-9007199254740991,"maximum":9007199254740991}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "move_task": {"type":"object","properties":{"taskId":{"type":"string"},"columnId":{"type":"string"},"index":{"type":"integer","minimum":0,"maximum":9007199254740991},"comment":{"type":"string"}},"required":["taskId","columnId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "add_comment": {"type":"object","properties":{"taskId":{"type":"string"},"text":{"type":"string","minLength":1}},"required":["taskId","text"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_agent_config": {"type":"object","properties":{}},
+  "list_chats": {"type":"object","properties":{}},
+  "read_messages": {"type":"object","properties":{"chatId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200},"before":{"type":"string"}},"required":["chatId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "send_message": {"type":"object","properties":{"chatId":{"type":"string"},"text":{"type":"string","minLength":1}},"required":["chatId","text"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_task_from_message": {"type":"object","properties":{"messageId":{"type":"string"},"boardId":{"type":"string"},"columnId":{"type":"string"},"title":{"type":"string"}},"required":["messageId","boardId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "wait_for_messages": {"type":"object","properties":{"chatId":{"type":"string"},"since":{"description":"ISO-время последнего известного сообщения","type":"string"},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":25}},"required":["chatId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "wait_for_events": {"type":"object","properties":{"cursor":{"description":"seq последнего полученного события","type":"integer","minimum":0,"maximum":9007199254740991},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":25},"limit":{"type":"integer","minimum":1,"maximum":200}},"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_snapshot": {"type":"object","properties":{},"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_task_files": {"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "upload_task_file": {"type":"object","properties":{"taskId":{"type":"string"},"name":{"type":"string"},"contentBase64":{"type":"string"},"type":{"type":"string"},"comment":{"type":"string"},"rootId":{"description":"ID любого файла той же версии, чтобы получить новую версию","type":"string"}},"required":["taskId","name","contentBase64"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "file_versions": {"type":"object","properties":{"fileId":{"type":"string"}},"required":["fileId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "mark_file_final": {"type":"object","properties":{"fileId":{"type":"string"}},"required":["fileId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "restore_file_version": {"type":"object","properties":{"fileId":{"type":"string"}},"required":["fileId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_project_fields": {"type":"object","properties":{"projectId":{"type":"string"}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "set_task_fields": {"type":"object","properties":{"taskId":{"type":"string"},"fields":{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"type":["string","number","boolean","null"]}}},"required":["taskId","fields"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "set_task_links": {"type":"object","properties":{"taskId":{"type":"string"},"links":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["relates","duplicates","replaces","appendix","version_of"]},"taskId":{"type":"string"}},"required":["type","taskId"]}}},"required":["taskId","links"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "request_approval": {"type":"object","properties":{"taskId":{"type":"string"},"comment":{"type":"string"},"routeId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "decide_approval": {"type":"object","properties":{"taskId":{"type":"string"},"decision":{"type":"string","enum":["approved","rejected"]},"comment":{"type":"string"}},"required":["taskId","decision"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_approval_routes": {"type":"object","properties":{"projectId":{"type":"string"}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_project_field": {"type":"object","properties":{"projectId":{"type":"string"},"name":{"type":"string","minLength":1},"type":{"type":"string","enum":["text","number","date","bool","select","user"]},"options":{"description":"Значения для типа select","type":"array","items":{"type":"string"}},"required":{"type":"boolean"},"requiredFor":{"description":"ID колонок, где поле обязательно","type":"array","items":{"type":"string"}}},"required":["projectId","name","type"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_automations": {"type":"object","properties":{"projectId":{"type":"string"}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_automation": {"type":"object","properties":{"projectId":{"type":"string"},"name":{"type":"string","minLength":1},"event":{"type":"string","enum":["task.created","task.moved","task.closed","task.field_changed","approval.decided"]},"conditions":{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{}},"actions":{"minItems":1,"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}},"required":["type"],"additionalProperties":{}}},"enabled":{"type":"boolean"}},"required":["projectId","name","event","actions"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_notification_rules": {"type":"object","properties":{"projectId":{"type":"string"}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "set_notification_rules": {"type":"object","properties":{"projectId":{"type":"string"},"rules":{"type":"array","items":{"type":"object","properties":{"event":{"type":"string"},"channels":{"type":"array","items":{"type":"string","enum":["inapp","email","telegram"]}}},"required":["event","channels"]}}},"required":["projectId","rules"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_approval_route": {"type":"object","properties":{"projectId":{"type":"string"},"name":{"type":"string","minLength":1},"steps":{"minItems":1,"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"role":{"type":"string","enum":["manager","employee","observer"]},"userId":{"type":"string"},"dueHours":{"type":"integer","minimum":1,"maximum":720},"group":{"type":"integer","minimum":0,"maximum":9007199254740991}}}}},"required":["projectId","name","steps"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "import_tasks": {"type":"object","properties":{"boardId":{"type":"string"},"rows":{"minItems":1,"maxItems":2000,"type":"array","items":{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{}}}},"required":["boardId","rows"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_project": {"type":"object","properties":{"name":{"type":"string","minLength":2},"prefix":{"description":"Префикс номеров задач, до 4 символов","type":"string","maxLength":4},"description":{"type":"string"},"color":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"}},"required":["name"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_board": {"type":"object","properties":{"projectId":{"type":"string"},"name":{"type":"string","minLength":1}},"required":["projectId","name"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "create_column": {"type":"object","properties":{"boardId":{"type":"string"},"name":{"type":"string","minLength":1}},"required":["boardId","name"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "search": {"type":"object","properties":{"query":{"type":"string","minLength":2}},"required":["query"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "list_inbox": {"type":"object","properties":{},"$schema":"http://json-schema.org/draft-07/schema#"},
+  "log_time": {"type":"object","properties":{"taskId":{"type":"string"},"minutes":{"type":"integer","minimum":1,"maximum":1440},"comment":{"type":"string"}},"required":["taskId","minutes"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "start_timer": {"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "stop_timer": {"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "get_task_time": {"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"$schema":"http://json-schema.org/draft-07/schema#"},
+  "project_report": {"type":"object","properties":{"projectId":{"type":"string"}},"required":["projectId"],"$schema":"http://json-schema.org/draft-07/schema#"}
 };
 
 function json(res, status, value) {
@@ -215,7 +252,7 @@ export async function startMockHilow({ users, projects, tasks, chats, retainFrom
       try { message = JSON.parse(raw); } catch { return json(res, 400, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' } }); }
       const id = message.id;
       if (message.method === 'initialize') {
-        return json(res, 200, { jsonrpc: '2.0', id, result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'hilow', version: '0.5.19' } } });
+        return json(res, 200, { jsonrpc: '2.0', id, result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'hilow', version: '0.5.54' } } });
       }
       if (message.method === 'ping') return json(res, 200, { jsonrpc: '2.0', id, result: {} });
       if (message.method === 'tools/list') {
