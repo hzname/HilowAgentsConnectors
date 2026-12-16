@@ -34,26 +34,31 @@
   даёт отдельное `task.moved` (`from`/`to`), смена исполнителя — `task.assignee.changed`
   (`added[]`/`removed[]`).
 
-## Объекты и действия
+## Типы событий
 
-| Объект | Действия | Поля `data` | По умолчанию |
-|---|---|---|---|
-| `message` | created, updated, deleted | text, attachments, replyTo | да |
-| `chat_member` | added, removed | userId, role | да |
-| `attachment` | added, deleted | fileId, name, size, version | да |
-| `task` | created, updated, moved, deleted | изменённые поля, from, to | да |
-| `task.assignee` | changed | added[], removed[] | да |
-| `chat` | created, archived | title, kind, members | нет |
-| `checklist_item` | created, updated, deleted, checked | text, done, position | нет |
-| `task_link` | created, deleted | kind, targetTaskId | нет |
-| `project` | created, updated, archived | name, prefix | нет |
-| `project_member` | added, removed, role_changed | userId, role | нет |
-| `column` | created, updated, deleted, moved | name, position | нет |
-| `time_entry` | started, stopped, created, updated, deleted | minutes, userId, taskId | нет |
-| `approval` | requested, decided, cancelled | routeId, decision, comment | нет |
-| `file_version` | added | fileId, version, name, size | нет |
+С HiLow 0.5.42 журнал покрывает только задачи, сообщения и вложения; остальные изменения
+(проекты, доски, колонки, участники, чек-листы, связи, согласования, время, чаты) пишутся
+только в ленту активности задачи и событиями журнала не являются. Прежняя широкая матрица
+0.5.20 сокращена — типы ниже совпадают с `docs/EVENTS.md` продукта и `EVENT_TYPES` в `server.mjs`.
 
-Двенадцать включённых по умолчанию: `message.created`, `message.updated`, `message.deleted`, `chat_member.added`, `chat_member.removed`, `attachment.added`, `attachment.deleted`, `task.created`, `task.updated`, `task.moved`, `task.deleted`, `task.assignee.changed`.
+| Тип | Поля `data` | По умолчанию |
+|---|---|---|
+| `message.created`, `message.updated`, `message.deleted` | text, attachments, replyTo | да |
+| `attachment.added` | fileId, name, size, version | да |
+| `attachment.updated` | fileId, version, isFinal, name | да |
+| `task.created` | columnId, title; sourceMessageId/sourceChatId — для задачи из сообщения | да |
+| `task.updated` | только изменившиеся поля | да |
+| `task.moved` | from, to | да |
+| `task.deleted` | — | да |
+| `task.assignee.changed` | added[], removed[] | да |
+
+Все десять типов включены по умолчанию; пользовательская настройка `eventTypes` сужает
+подписку, пустой выбор означает все десять. Связи и зависимости отдельного типа не имеют:
+они видны в `task.updated` среди изменившихся полей.
+
+`approval.step` и `approval.decided` (HiLow 0.5.45) пишутся в историю задачи (`task-timeline`),
+но в `EVENT_TYPES` подписки не входят: `wait_for_events` их не возвращает и коннектор их
+не получает. Появится в подписке — добавить сюда строкой матрицы.
 
 ## Что не является событием
 
