@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ensureDir, readJson, writeJsonAtomic, nowIso, sleep, createLogger } from './store.mjs';
 import { HilowMcpClient, HilowError, argsFingerprint } from './hilow.mjs';
@@ -179,9 +179,126 @@ export class CodexQueueAdapter {
   }
 }
 
+/** Прямая доставка в App Server, владеющий активным ходом потока. */
+export class CodexAppServerAdapter {
+  constructor({ command = 'codex', argsPrefix = [], home = null, timeoutMs = 30000 } = {}) {
+    this.kind = 'codex-app-server';
+    this.command = command;
+    this.argsPrefix = argsPrefix;
+    this.home = home;
+    this.timeoutMs = timeoutMs;
+    this.proc = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buffer = '';
+  }
+
+  async available() {
+    return true;
+  }
+
+  start() {
+    if (this.proc) return;
+    const args = this.argsPrefix.length ? this.argsPrefix : ['app-server', '--listen', 'stdio://'];
+    const env = { ...process.env };
+    if (this.home) env.CODEX_HOME = this.home;
+    this.proc = spawn(this.command, args, { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    this.proc.stdout.on('data', (chunk) => this.onData(String(chunk)));
+    this.proc.stderr.on('data', (chunk) => {
+      this.lastStderr = String(chunk).trim().slice(0, 500);
+    });
+    this.proc.on('exit', (code) => {
+      const error = new Error(`app-server завершился (${code})${this.lastStderr ? ': ' + this.lastStderr : ''}`);
+      error.code = 'direct_route_unavailable';
+      for (const waiter of this.pending.values()) waiter.reject(error);
+      this.pending.clear();
+      this.proc = null;
+    });
+  }
+
+  onData(text) {
+    this.buffer += text;
+    let index;
+    while ((index = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, index).trim();
+      this.buffer = this.buffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (!message.id || !this.pending.has(message.id)) continue;
+      const waiter = this.pending.get(message.id);
+      this.pending.delete(message.id);
+      clearTimeout(waiter.timer);
+      if (message.error) {
+        const error = new Error(message.error.message || 'ошибка app-server');
+        error.code = message.error.code || 'direct_route_unavailable';
+        waiter.reject(error);
+      } else {
+        waiter.resolve(message.result);
+      }
+    }
+  }
+
+  request(method, params) {
+    this.start();
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const error = new Error(`таймаут app-server: ${method}`);
+        error.code = 'direct_route_unavailable';
+        reject(error);
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+
+  notify(method) {
+    this.start();
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method }) + '\n');
+  }
+
+  async connect() {
+    this.start();
+    if (!this.initialized) {
+      await this.request('initialize', { clientInfo: { name: 'hilow-codex-connector', version: '1' } });
+      this.notify('initialized');
+      this.initialized = true;
+    }
+  }
+
+  async deliver(envelope) {
+    const threadId = envelope.target?.id;
+    if (!threadId || threadId === 'auto' || threadId === 'latest') {
+      const error = new Error('Прямая доставка требует точный threadId');
+      error.code = 'direct_route_unavailable';
+      throw error;
+    }
+    await this.connect();
+    const read = await this.request('thread/read', { threadId, includeTurns: true });
+    const thread = read?.thread;
+    const active = thread?.status?.type === 'active';
+    const turn = (thread?.turns || []).find((item) => item.status === 'inProgress');
+    if (!active || !turn?.id) {
+      const error = new Error('App Server не владеет активным ходом потока');
+      error.code = 'direct_route_unavailable';
+      throw error;
+    }
+    const result = await this.request('turn/steer', {
+      threadId,
+      expectedTurnId: turn.id,
+      clientUserMessageId: envelope.event.eventId,
+      input: [{ type: 'text', text: formatCodexEvent(envelope.event) }]
+    });
+    return { ok: true, threadId, turnId: result?.turnId || turn.id, route: 'direct' };
+  }
+}
+
 export function createAdapter(connection) {
   if (connection.adapter.kind === 'http') return new HttpAdapter(connection.adapter);
   if (connection.adapter.kind === 'codex') return new CodexQueueAdapter(connection.adapter);
+  if (connection.adapter.kind === 'codex-app-server') return new CodexAppServerAdapter(connection.adapter);
   return new SpoolAdapter(connection.adapter);
 }
 
@@ -403,9 +520,10 @@ export class ConnectionRunner {
           type: event.type || '',
           subject: event.subject?.code || event.subject?.taskId || event.subject?.title || '',
           target: envelope.target,
-          thread: result?.thread || null,
+          thread: result?.threadId || result?.thread || null,
+          turnId: result?.turnId || null,
           queuedAt: nowIso(),
-          stage: result?.thread ? 'queued_codex' : 'queued',
+          stage: result?.turnId ? 'accepted' : result?.threadId || result?.thread ? 'queued_codex' : 'queued',
           sessionAt: null,
           processedAt: null,
           lastError: null
@@ -421,7 +539,9 @@ export class ConnectionRunner {
           target: envelope.target,
           attempts: (previous.attempts || 0) + 1,
           lastError: e.message,
-          stage: 'error'
+          reason: e.code || 'delivery_error',
+          retryable: e.code === 'direct_route_unavailable',
+          stage: e.code === 'direct_route_unavailable' ? 'unavailable' : 'error'
         };
         this.state.lastError = `доставка ${event.eventId}: ${e.message}`;
         this.state.recipientAvailable = false;

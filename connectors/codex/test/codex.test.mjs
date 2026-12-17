@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../src/config.mjs';
 import { applyCodexSettings, readCodexSettings } from '../src/settings.mjs';
-import { CodexQueueAdapter, formatCodexEvent } from '../src/connector.mjs';
+import { CodexQueueAdapter, CodexAppServerAdapter, formatCodexEvent } from '../src/connector.mjs';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hilow-codex-'));
@@ -52,4 +52,41 @@ test('formatCodexEvent и выбор thread', () => {
   const adapter = new CodexQueueAdapter({ home: dir });
   assert.equal(adapter.resolveThread({ id: 'explicit-thread' }), 'explicit-thread');
   assert.equal(adapter.resolveThread({ id: 'auto' }), 'thread-2');
+});
+
+test('direct: turn/steer в App Server, владеющий активным ходом', async () => {
+  const dir = tempDir();
+  const fake = path.join(dir, 'fake-app-server.mjs');
+  fs.writeFileSync(fake, `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }) + '\\n');
+  if (m.method === 'thread/read') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'active' }, turns: [{ id: 'turn-1', status: 'inProgress' }] } } }) + '\\n');
+  if (m.method === 'turn/steer') { process.stderr.write('STEER ' + m.params.expectedTurnId + '\\n'); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { turnId: 'turn-1' } }) + '\\n'); }
+});
+`);
+  const adapter = new CodexAppServerAdapter({ command: process.execPath, argsPrefix: [fake], timeoutMs: 5000 });
+  const result = await adapter.deliver({ target: { id: 'thread-1' }, event: { seq: 1, type: 'message.created', subject: { id: 'm1' }, actor: { name: 'Анна' }, data: { text: 'привет' } } });
+  assert.equal(result.turnId, 'turn-1');
+  assert.equal(result.route, 'direct');
+  adapter.proc?.kill();
+});
+
+test('direct: без активного хода — unavailable, не queue', async () => {
+  const dir = tempDir();
+  const fake = path.join(dir, 'fake-idle.mjs');
+  fs.writeFileSync(fake, `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }) + '\\n');
+  if (m.method === 'thread/read') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'idle' }, turns: [] } } }) + '\\n');
+});
+`);
+  const adapter = new CodexAppServerAdapter({ command: process.execPath, argsPrefix: [fake], timeoutMs: 5000 });
+  await assert.rejects(() => adapter.deliver({ target: { id: 'thread-1' }, event: { seq: 1, type: 'message.created', subject: { id: 'm1' } } }), (e) => e.code === 'direct_route_unavailable');
+  adapter.proc?.kill();
 });

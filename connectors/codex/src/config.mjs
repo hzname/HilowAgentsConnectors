@@ -8,7 +8,7 @@ import { defaultCodexSettingsPath, readCodexSettings } from './settings.mjs';
 
 export const GATE_MODES = ['read_only', 'auto', 'full'];
 export const TARGET_TYPES = ['session', 'agent', 'orchestrator'];
-export const ADAPTER_KINDS = ['spool', 'http', 'codex'];
+export const ADAPTER_KINDS = ['spool', 'http', 'codex', 'codex-app-server'];
 
 function fail(message) {
   const error = new Error(message);
@@ -81,6 +81,14 @@ export function loadConfig(configPath) {
       ? { kind: 'spool', dir: path.resolve(configDir, adapterRaw.dir || path.join(stateDir, item.connectionId, 'inbox')) }
       : adapterRaw.kind === 'http'
         ? { kind: 'http', url: adapterRaw.url, headers: adapterRaw.headers || {}, timeoutMs: Number(adapterRaw.timeoutMs) || 15000 }
+        : adapterRaw.kind === 'codex-app-server'
+          ? {
+              kind: 'codex-app-server',
+              command: String(adapterRaw.command || process.env.CODEX_CLI || 'codex'),
+              argsPrefix: Array.isArray(adapterRaw.args) ? adapterRaw.args.map(String) : [],
+              home: adapterRaw.home ? path.resolve(configDir, adapterRaw.home) : null,
+              timeoutMs: Number(adapterRaw.timeoutMs) || 30000
+            }
         : {
             kind: 'codex',
             command: String(adapterRaw.command || process.env.CODEX_CLI || 'codex'),
@@ -132,7 +140,9 @@ export function redactConfig(config) {
         ? { kind: 'spool', dir: item.adapter.dir }
         : item.adapter.kind === 'http'
           ? { kind: 'http', url: item.adapter.url }
-          : { kind: 'codex', command: item.adapter.command, resume: item.adapter.resume },
+          : item.adapter.kind === 'codex'
+            ? { kind: 'codex', command: item.adapter.command, resume: item.adapter.resume }
+            : { kind: 'codex-app-server', command: item.adapter.command },
       token: '***'
     }))
   };
