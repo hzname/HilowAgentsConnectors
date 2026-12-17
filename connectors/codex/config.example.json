@@ -6,7 +6,7 @@
       "mcpUrl": "https://hilow24.ru/mcp",
       "tokenRef": "env:HILOW_TOKEN_WORK",
       "target": { "type": "session", "id": "auto" },
-      "adapter": { "kind": "codex", "command": "codex" },
+      "adapter": { "kind": "codex", "command": "codex", "resume": true },
       "gate": "read_only",
       "enabled": true,
       "poll": { "timeoutSeconds": 20, "limit": 100, "minIntervalMs": 1000 },

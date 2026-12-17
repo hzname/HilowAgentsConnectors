@@ -34,6 +34,7 @@ test('settings: gate, thread, hilowUrl и приоритет над config', () 
   assert.equal(loaded.connections[0].adapter.kind, 'codex');
   assert.equal(loaded.connections[0].adapter.command, 'codex-test');
   assert.deepEqual(loaded.connections[0].adapter.argsPrefix, ['--fake']);
+  assert.equal(loaded.connections[0].adapter.resume, true);
   const parsed = readCodexSettings(settings);
   assert.equal(parsed.thread, 'thread-42');
   assert.equal(parsed.gate, 'full');

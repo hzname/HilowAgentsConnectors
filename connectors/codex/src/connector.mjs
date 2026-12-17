@@ -127,7 +127,7 @@ export function formatCodexEvent(event) {
 
 /** Доставка в активную/занятую сессию Codex через `codex queue`. */
 export class CodexQueueAdapter {
-  constructor({ command = 'codex', argsPrefix = [], home = null, resume = false, timeoutMs = 30000 } = {}) {
+  constructor({ command = 'codex', argsPrefix = [], home = null, resume = true, timeoutMs = 30000 } = {}) {
     this.kind = 'codex';
     this.command = command;
     this.argsPrefix = argsPrefix;

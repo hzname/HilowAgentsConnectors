@@ -86,7 +86,7 @@ export function loadConfig(configPath) {
             command: String(adapterRaw.command || process.env.CODEX_CLI || 'codex'),
             argsPrefix: Array.isArray(adapterRaw.args) ? adapterRaw.args.map(String) : [],
             home: adapterRaw.home ? path.resolve(configDir, adapterRaw.home) : null,
-            resume: Boolean(adapterRaw.resume),
+            resume: adapterRaw.resume !== false,
             timeoutMs: Number(adapterRaw.timeoutMs) || 30000
           };
     if (adapter.kind === 'http' && !adapter.url) fail(`У подключения ${label} не задан adapter.url`);

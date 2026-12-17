@@ -4,7 +4,7 @@
 
 Почему `queue`: Codex CLI 0.178 имеет штатную очередь сообщений существующей сессии, в том числе занятой. Она не подменяет текущий ход и не требует перезапуска TUI. `hooks.json` в установленной версии нет; `notify` вызывается на `turn-ended`, но это событие не подходит для доставки входящих событий в занятую сессию. `proxy.mjs` используется отдельно для MCP-инструментов, чтобы Gate действовал на инструменты.
 
-Важно для живой приёмки: доставка в уже активную/занятую сессию требует локального app-server daemon Codex (packaged CLI или standalone installer). Store-сборка `0.178.0-alpha.5` не содержит полного локального пакета: `codex app-server daemon start` завершается ошибкой «this CLI has no complete local package», а `codex queue --resume` ставит сообщение в очередь, но не возобновляет поток. В таком окружении сообщение останется в очереди до следующего `resume`/TUI. Для приёмки активной сессии нужен packaged Codex CLI или настроенный remote app-server; mock-приёмка и доставка в очередь при этом работают.
+Важно для живой приёмки: доставка в уже активную/занятую сессию требует локального app-server daemon Codex (packaged CLI или standalone installer). Store-сборка `0.178.0-alpha.5` не содержит полного локального пакета: `codex app-server daemon start` завершается ошибкой «this CLI has no complete local package»; standalone Codex CLI 0.178.0 с запущенным daemon работает. `resume` по умолчанию `true`: после постановки в очередь коннектор вызывает `codex queue ... --resume`, чтобы активная/ожидающая сессия обработала сообщение; при занятом ходе resume может не сработать, но сообщение остаётся в очереди. Для старого Store-окружения без daemon сообщение останется в очереди до следующего resume/TUI; mock-приёмка и доставка в очередь при этом работают.
 
 ## Запуск
 
@@ -24,7 +24,7 @@ node src/cli.mjs run --config config.json
     "mcpUrl": "https://hilow24.ru/mcp",
     "tokenRef": "file:./token",
     "target": { "type": "session", "id": "auto" },
-    "adapter": { "kind": "codex", "command": "C:/path/to/codex.exe", "resume": false },
+    "adapter": { "kind": "codex", "command": "C:/path/to/codex.exe", "resume": true },
     "gate": "read_only",
     "enabled": true
   }]
