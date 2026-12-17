@@ -53,7 +53,7 @@ function state(ctx, config) {
       ? (current && (!sessions.length || sessions.includes(current)) ? current : (config.sessionId || sessions.at(-1) || ''))
       : settings.sessionId,
     settingsFile: settingsFile(config),
-    metadata: { name: 'hilow-connector', version: '0.2.3' }
+    metadata: { name: 'hilow-connector', version: '0.2.4' }
   };
 }
 
