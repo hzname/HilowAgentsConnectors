@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { defaultDshSettingsPath } from './settings.mjs';
+import { defaultDshSettingsPath, readDshSettings } from './settings.mjs';
 
 export const GATE_MODES = ['read_only', 'auto', 'full'];
 export const TARGET_TYPES = ['session', 'agent', 'orchestrator'];
@@ -85,9 +85,10 @@ export function loadConfig(configPath) {
     const settingsPath = explicitSettings
       ? path.resolve(configDir, explicitSettings)
       : (item.connectionId === 'dsh-main' ? defaultDshSettingsPath() : null);
+    const sharedSettings = readDshSettings(settingsPath);
     return {
       connectionId: item.connectionId,
-      mcpUrl: item.mcpUrl,
+      mcpUrl: sharedSettings?.hilowUrl || item.mcpUrl,
       token: resolveToken(item.tokenRef, configDir),
       target: { type: item.target.type, id: String(item.target.id) },
       gate: item.gate,

@@ -18,7 +18,8 @@ Cordis-плагин DeepSeek Harness (DSH): доставка событий HiLo
 
 - **Сессия**: `Авто` разрешается Host-плагином по последней открытой сессии из `%APPDATA%/@deepseek-ai/dsh-desktop/Local Storage/leveldb` (последнее вхождение `dsh.sessions.current`), иначе берётся `sessionId` из config строки. Конкретная сессия имеет приоритет.
 - **Gate**: `read_only`, `auto`, `full`. Host-плагин пишет значение в общий файл; коннектор перечитывает его без перезапуска при каждом цикле/вызове Gate.
-- **Файл**: `~/.dsh/hilow-connector/settings.json`, формат `{ "sessionId": "auto" | "session-…", "gate": "read_only" | "auto" | "full" }`. На WSL это `/mnt/c/Users/<user>/.dsh/hilow-connector/settings.json`; путь можно переопределить `HILOW_DSH_SETTINGS` или `settingsPath` в config коннектора.
+- **Адрес HiLow**: поле «Адрес HiLow (URL MCP)» (`hilowUrl`) на той же странице Plugin; http/https без пробелов, по умолчанию берётся `connection.mcpUrl` из config или `https://hilow24.ru/mcp`. Приоритет: `settings.hilowUrl` → `config.json connections[].mcpUrl`. Смена адреса применяется после перезапуска коннектора и MCP-прокси; работающая очередь остаётся на прежнем сервере.
+- **Файл**: `~/.dsh/hilow-connector/settings.json`, формат `{ "sessionId": "auto" | "session-…", "gate": "read_only" | "auto" | "full", "hilowUrl": "https://…/mcp" }`. На WSL это `/mnt/c/Users/<user>/.dsh/hilow-connector/settings.json`; путь можно переопределить `HILOW_DSH_SETTINGS` или `settingsPath` в config коннектора.
 - Gate реально ограничивает MCP-запросы только через `proxy.mjs`; перевод `servers.hilow` на Gate-прокси — отдельный шаг.
 - Host-плагин читает `sessionId` из settings на каждом цикле доставки; коннектор — Gate и явный `sessionId` из settings. Изменения применяются без перезапуска (Host — со следующего тика, коннектор — со следующего цикла/вызова).
 

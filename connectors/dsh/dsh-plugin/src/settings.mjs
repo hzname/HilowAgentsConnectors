@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const GATE_LEVELS = ['read_only', 'auto', 'full'];
-export const DEFAULT_SETTINGS = { sessionId: 'auto', gate: 'read_only' };
+export const DEFAULT_HILOW_URL = 'https://hilow24.ru/mcp';
+export const DEFAULT_SETTINGS = { sessionId: 'auto', gate: 'read_only', hilowUrl: DEFAULT_HILOW_URL };
 
 export function defaultSettingsPath() {
   return process.env.HILOW_DSH_SETTINGS
@@ -22,10 +23,12 @@ export function normalizeSettings(value, base = DEFAULT_SETTINGS) {
     ? String(input.sessionId)
     : base.sessionId;
   const gate = GATE_LEVELS.includes(input.gate) ? input.gate : base.gate;
-  return { sessionId, gate };
+  const requestedUrl = typeof input.hilowUrl === 'string' ? input.hilowUrl.trim() : '';
+  const hilowUrl = /^https?:\/\/\S+$/.test(requestedUrl) ? requestedUrl : (base.hilowUrl || DEFAULT_HILOW_URL);
+  return { sessionId, gate, hilowUrl };
 }
 
-function connectorGate(config = {}) {
+function connectorConnection(config = {}) {
   const candidates = [
     config.connectorConfigPath,
     process.env.HILOW_CONNECTOR_CONFIG,
@@ -35,7 +38,7 @@ function connectorGate(config = {}) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.resolve(String(candidate)), 'utf8'));
       const connection = (parsed.connections || []).find((item) => item.connectionId === 'dsh-main') || (parsed.connections || [])[0];
-      if (GATE_LEVELS.includes(connection?.gate)) return connection.gate;
+      return connection || null;
     } catch {
       /* файла нет или он не читается */
     }
@@ -50,7 +53,12 @@ export function readSettings(config = {}) {
   } catch {
     /* файла еще нет — используем значения по умолчанию */
   }
-  const base = normalizeSettings({ ...(config.initialSettings || {}), gate: config.initialSettings?.gate || connectorGate(config) || DEFAULT_SETTINGS.gate });
+  const connection = connectorConnection(config);
+  const base = normalizeSettings({
+    ...(config.initialSettings || {}),
+    gate: config.initialSettings?.gate || (GATE_LEVELS.includes(connection?.gate) ? connection.gate : null) || DEFAULT_SETTINGS.gate,
+    hilowUrl: config.initialSettings?.hilowUrl || connection?.mcpUrl || DEFAULT_SETTINGS.hilowUrl
+  });
   return normalizeSettings(parsed, base);
 }
 

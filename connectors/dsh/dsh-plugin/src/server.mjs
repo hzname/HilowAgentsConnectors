@@ -53,7 +53,7 @@ function state(ctx, config) {
       ? (current && (!sessions.length || sessions.includes(current)) ? current : (config.sessionId || sessions.at(-1) || ''))
       : settings.sessionId,
     settingsFile: settingsFile(config),
-    metadata: { name: 'hilow-connector', version: '0.2.1' }
+    metadata: { name: 'hilow-connector', version: '0.2.2' }
   };
 }
 
@@ -72,7 +72,11 @@ export function startApiServer(ctx, config = {}) {
     if (url.pathname === '/api/hilow-connector/settings' && req.method === 'POST') {
       try {
         const body = await readBody(req);
-        const next = writeSettings(config, { sessionId: body.sessionId, gate: body.gate });
+        const hilowUrl = typeof body.hilowUrl === 'string' ? body.hilowUrl.trim() : '';
+        if (!hilowUrl || !/^https?:\/\/\S+$/.test(hilowUrl)) {
+          throw new Error('Адрес HiLow должен быть http(s) URL без пробелов');
+        }
+        const next = writeSettings(config, { sessionId: body.sessionId, gate: body.gate, hilowUrl });
         json(res, 200, state(ctx, { ...config, initialSettings: next }));
       } catch (error) {
         json(res, 400, { error: String(error?.message || error) });

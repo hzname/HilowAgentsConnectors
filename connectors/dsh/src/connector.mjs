@@ -400,7 +400,12 @@ export class ConnectionRunner {
   refreshSettings() {
     if (!this.connection.settingsPath) return;
     const settings = readDshSettings(this.connection.settingsPath);
-    if (settings) applyDshSettings(this.connection, settings);
+    if (!settings) return;
+    if (settings.hilowUrl && settings.hilowUrl !== this.connection.mcpUrl && !this.urlWarned) {
+      this.urlWarned = true;
+      this.logger.warn(`${this.connection.connectionId}: адрес HiLow изменён в settings.json; нужен перезапуск коннектора/прокси, очередь остаётся на прежнем сервере`);
+    }
+    applyDshSettings(this.connection, settings);
   }
 
   /** Решение Gate с записью в журнал. Бросает gate_denied или gate_ask. */

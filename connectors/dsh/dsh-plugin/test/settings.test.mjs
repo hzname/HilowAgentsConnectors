@@ -13,20 +13,22 @@ function tempFile() {
 }
 
 test('normalizeSettings: допустимые и недопустимые значения', () => {
-  assert.deepEqual(normalizeSettings({ sessionId: 'auto', gate: 'auto' }, { sessionId: 'session-00000000-0000-0000-0000-000000000000', gate: 'read_only' }), { sessionId: 'auto', gate: 'auto' });
-  assert.deepEqual(normalizeSettings({ sessionId: 'bad', gate: 'root' }, { sessionId: 'auto', gate: 'read_only' }), { sessionId: 'auto', gate: 'read_only' });
+  assert.deepEqual(normalizeSettings({ sessionId: 'auto', gate: 'auto', hilowUrl: 'https://example.test/mcp' }, { sessionId: 'session-00000000-0000-0000-0000-000000000000', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' }), { sessionId: 'auto', gate: 'auto', hilowUrl: 'https://example.test/mcp' });
+  assert.deepEqual(normalizeSettings({ sessionId: 'bad', gate: 'root', hilowUrl: 'ftp://bad url' }, { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' }), { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' });
 });
 
 test('writeSettings/readSettings: атомарно сохраняют и читают значения', () => {
   const file = tempFile();
-  const config = { settingsPath: file, initialSettings: { sessionId: 'auto', gate: 'read_only' } };
-  assert.deepEqual(writeSettings(config, { sessionId: 'session-11111111-1111-1111-1111-111111111111', gate: 'full' }), {
+  const config = { settingsPath: file, initialSettings: { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' } };
+  assert.deepEqual(writeSettings(config, { sessionId: 'session-11111111-1111-1111-1111-111111111111', gate: 'full', hilowUrl: 'https://example.test/mcp' }), {
     sessionId: 'session-11111111-1111-1111-1111-111111111111',
-    gate: 'full'
+    gate: 'full',
+    hilowUrl: 'https://example.test/mcp'
   });
   assert.deepEqual(readSettings(config), {
     sessionId: 'session-11111111-1111-1111-1111-111111111111',
-    gate: 'full'
+    gate: 'full',
+    hilowUrl: 'https://example.test/mcp'
   });
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['settings.json']);
 });
@@ -51,8 +53,9 @@ test('resolveSessionId: settings перекрывает config, auto остав�
 test('readSettings: без файла берёт Gate из config коннектора', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hilow-connector-config-'));
   const connectorConfig = path.join(dir, 'config.json');
-  fs.writeFileSync(connectorConfig, JSON.stringify({ connections: [{ connectionId: 'dsh-main', gate: 'auto' }] }));
+  fs.writeFileSync(connectorConfig, JSON.stringify({ connections: [{ connectionId: 'dsh-main', gate: 'auto', mcpUrl: 'https://example.test/mcp' }] }));
   const file = path.join(dir, 'settings.json');
   const settings = readSettings({ settingsPath: file, connectorConfigPath: connectorConfig });
   assert.equal(settings.gate, 'auto');
+  assert.equal(settings.hilowUrl, 'https://example.test/mcp');
 });

@@ -21,7 +21,9 @@ export function readDshSettings(file) {
       ? String(value.sessionId)
       : null;
     const gate = DSH_GATE_MODES.includes(value.gate) ? value.gate : null;
-    return { sessionId, gate };
+    const rawUrl = typeof value.hilowUrl === 'string' ? value.hilowUrl.trim() : '';
+    const hilowUrl = /^https?:\/\/\S+$/.test(rawUrl) ? rawUrl : null;
+    return { sessionId, gate, hilowUrl };
   } catch {
     return null;
   }

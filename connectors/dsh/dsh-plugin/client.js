@@ -22,7 +22,8 @@ window.__ModuleLoader__.load({
         loading: 'Загрузка…',
         noSessions: 'Живых сессий пока нет',
         file: 'Файл настроек',
-        hint: 'Сессия «Авто» берётся из последней открытой сессии DSH. Gate применяется коннектором при следующем чтении настроек.'
+        hilowUrl: 'Адрес HiLow (URL MCP)',
+        hint: 'Сессия «Авто» берётся из последней открытой сессии DSH. Gate применяется коннектором при следующем чтении настроек. Смена адреса HiLow требует перезапуска коннектора и MCP-прокси.'
       },
       en: {
         title: 'HiLow Connector',
@@ -39,7 +40,8 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         noSessions: 'No live sessions yet',
         file: 'Settings file',
-        hint: 'Auto session is taken from the last open DSH session. Gate is applied by the connector on its next settings read.'
+        hilowUrl: 'HiLow URL (MCP)',
+        hint: 'Auto session is taken from the last open DSH session. Gate is applied by the connector on its next settings read. Changing the HiLow URL requires restarting the connector and MCP proxy.'
       }
     };
 
@@ -48,6 +50,7 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null);
       const [sessionId, setSessionId] = useState('auto');
       const [gate, setGate] = useState('read_only');
+      const [hilowUrl, setHilowUrl] = useState('https://hilow24.ru/mcp');
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [saved, setSaved] = useState(false);
@@ -61,6 +64,7 @@ window.__ModuleLoader__.load({
           setData(body);
           setSessionId(body.settings?.sessionId || 'auto');
           setGate(body.settings?.gate || 'read_only');
+          setHilowUrl(body.settings?.hilowUrl || 'https://hilow24.ru/mcp');
         } catch (err) {
           setError(String(err.message || err));
         }
@@ -76,7 +80,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(`${API}/settings`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sessionId, gate })
+            body: JSON.stringify({ sessionId, gate, hilowUrl })
           });
           const body = await response.json();
           if (!response.ok) throw new Error(body.error || String(response.status));
@@ -120,6 +124,15 @@ window.__ModuleLoader__.load({
             h('option', { value: 'auto' }, t('gateAuto')),
             h('option', { value: 'full' }, t('gateFull'))
           )
+        ),
+        h('label', { style: { display: 'block', marginBottom: 12 } },
+          h('div', { style: { marginBottom: 5, fontWeight: 600 } }, t('hilowUrl')),
+          h('input', {
+            type: 'url',
+            value: hilowUrl,
+            onChange: (event) => { setHilowUrl(event.target.value); setSaved(false); },
+            style: { width: '100%', padding: '7px 8px' }
+          })
         ),
         data.settingsFile
           ? h('div', { style: { fontSize: 12, opacity: 0.65, marginBottom: 12, wordBreak: 'break-all' } }, `${t('file')}: ${data.settingsFile}`)
