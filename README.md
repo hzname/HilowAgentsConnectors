@@ -13,6 +13,7 @@
 | `docs/EVENTS.md` | матрица событий: объект × действие, состав `data`, значение по умолчанию |
 | `connectors/hermes/` | референсный коннектор для Hermes: очередь, доставка, Gate |
 | `connectors/dsh/` | коннектор для DeepSeek Harness (DSH): то же ядро + Cordis-плагин `@local/dsh-hilow-connector` (spool → `agent.followup`) |
+| `connectors/codex/` | коннектор для ChatGPT Codex CLI: доставка через `codex queue` в существующий thread + Gate-прокси |
 | `connectors/hermes/test/acceptance/` | приёмочные сценарии раздела 7 контракта на тестовом HiLow |
 
 ## Состояние

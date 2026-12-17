@@ -1,0 +1,16 @@
+{
+  "stateDir": "./state",
+  "connections": [
+    {
+      "connectionId": "work",
+      "mcpUrl": "https://hilow24.ru/mcp",
+      "tokenRef": "env:HILOW_TOKEN_WORK",
+      "target": { "type": "session", "id": "auto" },
+      "adapter": { "kind": "codex", "command": "codex" },
+      "gate": "read_only",
+      "enabled": true,
+      "poll": { "timeoutSeconds": 20, "limit": 100, "minIntervalMs": 1000 },
+      "autoWindowMinutes": 120
+    }
+  ]
+}

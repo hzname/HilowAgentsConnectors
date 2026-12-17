@@ -1,0 +1,23 @@
+{
+  "name": "hilow-agent-connector-codex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Коннектор HiLow для ChatGPT Codex CLI: журнал событий, доставка через codex queue, клиентский Gate.",
+  "license": "LicenseRef-HAC-1.0",
+  "bin": {
+    "hilow-connector": "src/cli.mjs",
+    "hilow-connector-gate": "src/proxy.mjs"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs run --config config.json",
+    "status": "node src/cli.mjs status --config config.json",
+    "proxy": "node src/proxy.mjs --config config.json --connection work",
+    "test": "node --test test/unit.test.mjs test/codex.test.mjs",
+    "acceptance": "node test/acceptance/run.mjs",
+    "acceptance:live": "node test/acceptance/live.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

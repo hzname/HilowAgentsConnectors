@@ -1,0 +1,70 @@
+# Коннектор для ChatGPT Codex CLI
+
+Забирает события HiLow через MCP, хранит очередь и курсор и доставляет каждое событие в активную или занятую сессию Codex CLI командой `codex queue --thread <thread> --message <text>`. Подтверждение приёма — успешный `codex queue`: после него событие удаляется из очереди, а его id остаётся в `delivered` состояния; повторный опрос его не доставит. После остановки/рестарта коннектор продолжает с сохранённого курсора.
+
+Почему `queue`: Codex CLI 0.178 имеет штатную очередь сообщений существующей сессии, в том числе занятой. Она не подменяет текущий ход и не требует перезапуска TUI. `hooks.json` в установленной версии нет; `notify` вызывается на `turn-ended`, но это событие не подходит для доставки входящих событий в занятую сессию. `proxy.mjs` используется отдельно для MCP-инструментов, чтобы Gate действовал на инструменты.
+
+## Запуск
+
+```bash
+cd connectors/codex
+cp config.example.json config.json
+node src/cli.mjs run --config config.json
+```
+
+Минимальная конфигурация:
+
+```json
+{
+  "stateDir": "./state",
+  "connections": [{
+    "connectionId": "codex-main",
+    "mcpUrl": "https://hilow24.ru/mcp",
+    "tokenRef": "file:./token",
+    "target": { "type": "session", "id": "auto" },
+    "adapter": { "kind": "codex", "command": "C:/path/to/codex.exe", "resume": false },
+    "gate": "read_only",
+    "enabled": true
+  }]
+}
+```
+
+`target.id` — UUID/имя thread Codex. `auto` берёт последний thread из `~/.codex/session_index.jsonl`. `command` — путь к `codex.exe` или `codex` в PATH. Если установлена Windows Store-версия, путь обычно `C:/Program Files/WindowsApps/OpenAI.Codex_<версия>_.../app/resources/codex.exe`. Для тестов и автоматизации поддерживается `adapter.args` — префикс аргументов перед `queue` (например, путь к fake-скрипту).
+
+## Настройки
+
+Файл `~/.codex/hilow-connector/settings.json` (в WSL `/mnt/c/Users/<user>/.codex/hilow-connector/settings.json`; переопределяется `HILOW_CODEX_SETTINGS` или `settingsPath`):
+
+```json
+{ "gate": "read_only", "thread": "auto", "hilowUrl": "https://hilow24.ru/mcp" }
+```
+
+- `gate` (`read_only` / `auto` / `full`) и `thread` перечитываются без перезапуска коннектора и прокси.
+- `hilowUrl` имеет приоритет над `mcpUrl` из config (`settings.hilowUrl` → `config.json`); смена адреса применяется после перезапуска, очередь прежнего сервера сохраняется.
+- `thread: "auto"` оставляет выбор последнего thread за адаптером; конкретный UUID/имя фиксирует получателя.
+
+## MCP через Gate-прокси
+
+Чтобы Gate действовал на MCP-инструменты, в `~/.codex/config.toml` замените прямой сервер на stdio-прокси коннектора:
+
+```toml
+[mcp_servers.hilow]
+command = "/path/to/node"
+args = ["/path/to/HilowAgentsConnectors/connectors/codex/src/proxy.mjs", "--config", "/path/to/config.json", "--connection", "codex-main"]
+```
+
+Токен остаётся в `tokenRef` конфигурации коннектора, а не в `config.toml`. Прокси отдаёт `connector_status` и все MCP-инструменты HiLow; при `read_only` записи блокируются, при `auto` действуют поручения/подтверждения, при `full` разрешены все действия.
+
+## CLI
+
+`run` — цикл опроса, `once` — один проход, `status` — состояние и очередь, `snapshot` — снимок доступного, `approve`/`deny` — подтверждения Gate, `call` — вызов инструмента. `reload` конфигурации выполняется при изменении файла; смена `mcpUrl`/токена требует перезапуска.
+
+## Проверки
+
+```bash
+npm test                       # unit: очередь, курсор, дедупликация, Gate, восстановление
+npm run acceptance             # mock HiLow + fake Codex queue
+npm run acceptance:live        # живой HiLow и Codex (нужны config.json и токен)
+```
+
+Живая проверка: событие HiLow доставляется в занятую сессию Codex, после успешного `codex queue` повторно не отправляется, после рестарта коннектор продолжает с курсора, Gate `read_only`/`auto`/`full` действует через прокси.
