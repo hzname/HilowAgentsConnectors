@@ -291,7 +291,13 @@ export class CodexAppServerAdapter {
       clientUserMessageId: envelope.event.eventId,
       input: [{ type: 'text', text: formatCodexEvent(envelope.event) }]
     });
-    return { ok: true, threadId, turnId: result?.turnId || turn.id, route: 'direct' };
+    const after = await this.request('thread/read', { threadId, includeTurns: true });
+    if (!JSON.stringify(after?.thread || {}).includes(envelope.event.eventId)) {
+      const error = new Error('App Server не подтвердил появление eventId в потоке');
+      error.code = 'direct_delivery_unconfirmed';
+      throw error;
+    }
+    return { ok: true, threadId, turnId: result?.turnId || turn.id, route: 'direct', appeared: true };
   }
 }
 
@@ -523,7 +529,7 @@ export class ConnectionRunner {
           thread: result?.threadId || result?.thread || null,
           turnId: result?.turnId || null,
           queuedAt: nowIso(),
-          stage: result?.turnId ? 'accepted' : result?.threadId || result?.thread ? 'queued_codex' : 'queued',
+          stage: result?.appeared ? 'appeared' : result?.threadId || result?.thread ? 'queued_codex' : 'queued',
           sessionAt: null,
           processedAt: null,
           lastError: null
@@ -539,9 +545,10 @@ export class ConnectionRunner {
           target: envelope.target,
           attempts: (previous.attempts || 0) + 1,
           lastError: e.message,
-          reason: e.code || 'delivery_error',
+          reasonCode: e.code || 'delivery_error',
+          reason: e.message,
           retryable: e.code === 'direct_route_unavailable',
-          stage: e.code === 'direct_route_unavailable' ? 'unavailable' : 'error'
+          stage: e.code === 'direct_route_unavailable' ? 'route_unavailable' : 'failed'
         };
         this.state.lastError = `доставка ${event.eventId}: ${e.message}`;
         this.state.recipientAvailable = false;

@@ -63,7 +63,7 @@ args = ["/path/to/HilowAgentsConnectors/connectors/codex/src/proxy.mjs", "--conf
 
 ## Диагностика доставки
 
-`state.json` хранит по каждому событию запись `deliveries[eventId]`: `seq`, `type`, `subject`, `target`, `thread`, `queuedAt`, `stage`, `attempts`, `lastError`, а также `sessionAt` и `processedAt`. Сейчас граница подтверждения — успешный `codex queue`: `stage: "queued_codex"`, `queuedAt` заполнен. `sessionAt`/`processedAt` остаются `null`, пока нет канала подтверждения от Codex; последний доказанный этап — очередь, а не сессия/обработка. `status` отдаёт последние 50 записей. После успешной постановки в очередь коннектор не повторяет отправку автоматически.
+`state.json` хранит по каждому событию запись `deliveries[eventId]`: `seq`, `type`, `subject`, `target`, `thread`, `turnId`, `queuedAt`, `stage`, `attempts`, `reasonCode`, `reason`, `retryable`. Для direct-режима `stage: "appeared"` ставится только после `turn/steer` и повторного `thread/read`, подтвердившего `eventId` в потоке; без этого — `failed` или `route_unavailable` (событие остаётся локально). `sessionAt`/`processedAt` пока `null`, пока нет канала ack; `status` отдаёт последние 50 записей. Legacy queue-режим использует `queued_codex`; он не считается прямой доставкой.
 
 ## Проверки
 

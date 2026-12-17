@@ -60,17 +60,19 @@ test('direct: turn/steer в App Server, владеющий активным хо
   fs.writeFileSync(fake, `
 import readline from 'node:readline';
 const rl = readline.createInterface({ input: process.stdin });
+let seen = null;
 rl.on('line', (line) => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }) + '\\n');
-  if (m.method === 'thread/read') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'active' }, turns: [{ id: 'turn-1', status: 'inProgress' }] } } }) + '\\n');
-  if (m.method === 'turn/steer') { process.stderr.write('STEER ' + m.params.expectedTurnId + '\\n'); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { turnId: 'turn-1' } }) + '\\n'); }
+  if (m.method === 'thread/read') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'active' }, turns: [{ id: 'turn-1', status: 'inProgress', clientUserMessageId: seen }] } } }) + '\\n');
+  if (m.method === 'turn/steer') { seen = m.params.clientUserMessageId; process.stderr.write('STEER ' + m.params.expectedTurnId + '\\n'); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { turnId: 'turn-1' } }) + '\\n'); }
 });
 `);
   const adapter = new CodexAppServerAdapter({ command: process.execPath, argsPrefix: [fake], timeoutMs: 5000 });
-  const result = await adapter.deliver({ target: { id: 'thread-1' }, event: { seq: 1, type: 'message.created', subject: { id: 'm1' }, actor: { name: 'Анна' }, data: { text: 'привет' } } });
+  const result = await adapter.deliver({ target: { id: 'thread-1' }, event: { eventId: 'ev-test-1', seq: 1, type: 'message.created', subject: { id: 'm1' }, actor: { name: 'Анна' }, data: { text: 'привет' } } });
   assert.equal(result.turnId, 'turn-1');
   assert.equal(result.route, 'direct');
+  assert.equal(result.appeared, true);
   adapter.proc?.kill();
 });
 
