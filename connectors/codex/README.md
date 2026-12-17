@@ -61,6 +61,10 @@ args = ["/path/to/HilowAgentsConnectors/connectors/codex/src/proxy.mjs", "--conf
 
 `run` — цикл опроса, `once` — один проход, `status` — состояние и очередь, `snapshot` — снимок доступного, `approve`/`deny` — подтверждения Gate, `call` — вызов инструмента. `reload` конфигурации выполняется при изменении файла; смена `mcpUrl`/токена требует перезапуска.
 
+## Диагностика доставки
+
+`state.json` хранит по каждому событию запись `deliveries[eventId]`: `seq`, `type`, `subject`, `target`, `thread`, `queuedAt`, `stage`, `attempts`, `lastError`, а также `sessionAt` и `processedAt`. Сейчас граница подтверждения — успешный `codex queue`: `stage: "queued_codex"`, `queuedAt` заполнен. `sessionAt`/`processedAt` остаются `null`, пока нет канала подтверждения от Codex; последний доказанный этап — очередь, а не сессия/обработка. `status` отдаёт последние 50 записей. После успешной постановки в очередь коннектор не повторяет отправку автоматически.
+
 ## Проверки
 
 ```bash

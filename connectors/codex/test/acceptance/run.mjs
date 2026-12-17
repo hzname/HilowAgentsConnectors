@@ -95,6 +95,8 @@ try {
   const first = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).filter(Boolean) : [];
   check('событие доставлено через codex queue', first.length === 1 && first[0].includes('queue') && first[0].includes('thread-test') && first[0].includes('привет Codex'), JSON.stringify(first));
   check('после доставки очередь пуста', runner.state.queue.length === 0 && runner.state.delivered && Object.keys(runner.state.delivered).length === 1);
+  const diagnostic = Object.values(runner.state.deliveries || {})[0];
+  check('диагностика различает очередь Codex и сессию', diagnostic && diagnostic.stage === 'queued_codex' && diagnostic.thread === 'thread-test' && diagnostic.sessionAt === null && diagnostic.processedAt === null, JSON.stringify(diagnostic));
   await runner.pollOnce();
   const again = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).filter(Boolean);
   check('повторный опрос не дублирует', again.length === 1);

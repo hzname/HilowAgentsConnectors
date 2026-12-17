@@ -35,6 +35,7 @@ function emptyState(connectionId, mcpUrl) {
     queue: [],
     queuedTargets: {},
     delivered: {},
+    deliveries: {},
     revisions: {},
     instructions: [],
     gap: null,
@@ -198,6 +199,7 @@ export class ConnectionRunner {
     /* Состояние старых версий не знает поля — добавляем без миграции файла. */
     this.state.queuedTargets ||= {};
     this.state.accessRevoked ??= null;
+    this.state.deliveries ||= {};
     /* Ревизии сущностей: событие старше уже принятого состояния не доставляется. */
     this.state.revisions ||= {};
     if (this.state.mcpUrl !== connection.mcpUrl) {
@@ -217,6 +219,10 @@ export class ConnectionRunner {
     if (Object.keys(this.state.delivered).length > MAX_DELIVERED) {
       const entries = Object.entries(this.state.delivered).slice(-MAX_DELIVERED);
       this.state.delivered = Object.fromEntries(entries);
+    }
+    if (Object.keys(this.state.deliveries).length > MAX_DELIVERED) {
+      const entries = Object.entries(this.state.deliveries).slice(-MAX_DELIVERED);
+      this.state.deliveries = Object.fromEntries(entries);
     }
     if (this.state.instructions.length > MAX_INSTRUCTIONS) this.state.instructions = this.state.instructions.slice(-MAX_INSTRUCTIONS);
     if (Object.keys(this.state.revisions).length > MAX_REVISIONS) {
@@ -390,8 +396,33 @@ export class ConnectionRunner {
         event
       };
       try {
-        await this.adapter.deliver(envelope);
+        const result = await this.adapter.deliver(envelope);
+        this.state.deliveries[event.eventId] = {
+          eventId: event.eventId,
+          seq: event.seq ?? null,
+          type: event.type || '',
+          subject: event.subject?.code || event.subject?.taskId || event.subject?.title || '',
+          target: envelope.target,
+          thread: result?.thread || null,
+          queuedAt: nowIso(),
+          stage: result?.thread ? 'queued_codex' : 'queued',
+          sessionAt: null,
+          processedAt: null,
+          lastError: null
+        };
       } catch (e) {
+        const previous = this.state.deliveries[event.eventId] || {};
+        this.state.deliveries[event.eventId] = {
+          ...previous,
+          eventId: event.eventId,
+          seq: event.seq ?? null,
+          type: event.type || '',
+          subject: event.subject?.code || event.subject?.taskId || event.subject?.title || '',
+          target: envelope.target,
+          attempts: (previous.attempts || 0) + 1,
+          lastError: e.message,
+          stage: 'error'
+        };
         this.state.lastError = `доставка ${event.eventId}: ${e.message}`;
         this.state.recipientAvailable = false;
         changed = true;
@@ -547,6 +578,7 @@ export class ConnectionRunner {
       lastPollAt: this.state.lastPollAt,
       lastDeliveryAt: this.state.lastDeliveryAt,
       lastError: this.state.lastError,
+      deliveries: Object.values(this.state.deliveries || {}).slice(-50),
       accessRevoked: this.state.accessRevoked,
       gap: this.state.gap,
       snapshotAt: this.state.snapshotAt,
