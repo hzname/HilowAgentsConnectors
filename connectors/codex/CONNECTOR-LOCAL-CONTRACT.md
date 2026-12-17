@@ -1,0 +1,131 @@
+# Локальная часть Codex-коннектора: контракт с HiLow
+
+Версия 1, предложение. Владелец локальной части: `connectors/codex`; HiLow-часть хранит метаданные, права и показывает диагностику.
+
+## 1. Границы
+
+HiLow не получает и не хранит секреты коннектора. В HiLow передаются только:
+
+- `tokenRef` вида `env:NAME` (имя переменной, не значение);
+- `mcpUrl` (`https://.../mcp`) и имя подключения (unique в пространстве);
+- метаданные устройства, thread, состояния и диагностические отметки.
+
+Локально хранятся: токен HiLow, `deviceToken`, `tokenRef`, id устройства и состояние подключений. Локальная панель доступна только на `127.0.0.1` (по умолчанию порт 47890; `HILOW_CODEX_PANEL_PORT`). Мутации требуют `Origin` локальной панели и заголовок `X-Hilow-Panel: 1`; ответы не кэшировать.
+
+## 2. Подключение
+
+`POST /api/v1/connections` создаёт подключение **на паузе** (`paused: true`, `enabled: false`):
+
+```json
+{
+  "name": "Codex QA",
+  "projectId": "p...",
+  "subscriptions": { "assign": true, "mentions": true, "comments": false },
+  "mcpUrl": "https://hilow24.ru/mcp",
+  "tokenRef": "env:HILOW_CODEX_TOKEN",
+  "gate": "read_only",
+  "fullConfirmed": false,
+  "resume": true,
+  "target": { "threadId": null, "auto": false }
+}
+```
+
+Правила: `tokenRef` только `env:NAME`; `gate=full` требует `fullConfirmed: true`; у каждого подключения свои `connectionId`, `settingsPath`, `stateDir`; запись конфигурации атомарная, при ошибке остаётся прежняя. `subscriptions` и `projectId` передаются в HiLow для фильтрации потока; локальный коннектор дополнительно не ставит в очередь события вне выбранного проекта/типа.
+
+`PATCH /api/v1/connections/:id` меняет только переданные поля. `POST /connections/:id/pause|enable|trial|retry`:
+
+- `pause` останавливает опрос, очередь сохраняется;
+- `enable` включает рабочие события (не раньше успешного trial);
+- `trial` создаёт локальное событие `connector.trial` с `manual: true` без изменений в HiLow; допускается при `paused: true`;
+- `retry` разрешён только для события, не дошедшего до `queued`; для `queued`/`appeared`/`processed` возвращает `409`.
+
+Смена получателя: новые события идут на новый thread, уже стоящие в очереди сохраняют прежний `queuedTargets`; в ответе — число ожидающих событий. Если thread исчез, `recipientAvailable=false`, подключение автоматически ставится на паузу до выбора нового.
+
+## 3. Устройство и привязка
+
+HiLow (UI «Настройки → Интеграции → Codex») создаёт одноразовый код привязки:
+
+```http
+POST /api/connector-devices/pairing-codes
+→ { "code": "ABCD-EFGH", "expiresAt": "..." }
+```
+
+Пользователь вводит код в локальной панели (или открывает её по ссылке из HiLow). Панель вызывает HiLow:
+
+```http
+POST https://<hilow>/api/connector-devices/claim
+{ "code": "ABCD-EFGH", "device": { "id": "<uuid>", "name": "PC-1", "os": "Windows", "connectorVersion": "..." } }
+→ { "deviceId": "...", "deviceToken": "..." }
+```
+
+`deviceToken` остаётся локально и используется только для отправки диагностики:
+
+```http
+POST /api/connector-devices/diagnostics
+Authorization: Bearer <deviceToken>
+{ "marks": [ ... ] }
+```
+
+HiLow хранит только хеш `deviceToken`, список устройств и метаданные; `deviceToken` можно отозвать. `GET /api/connector-devices` (пользовательский сеанс) возвращает устройства и последние метаданные; `DELETE /api/connector-devices/:id` отзывает. Если HiLow-часть выберет обратный поток кода (код выдаёт панель), достаточно поменять только шаг claim; формат отметок и локальные API не меняются.
+
+## 4. Сессии
+
+`GET /api/v1/sessions` возвращает только разрешённые на устройстве сессии:
+
+```json
+{ "sessions": [{ "threadId": "...", "name": "Guardian review", "project": "path", "updatedAt": "...", "active": false }] }
+```
+
+Поля: короткий id при совпадении имён, название, проект, время активности. `POST /connections/:id/target` принимает `{ "threadId": "..." }`; `threadId=caller` разрешён только при известном id вызывающего потока (заголовок/параметр локальной панели), иначе `400`; обычному браузеру панель предлагает открыть локальную панель. `target.auto` выбирает последний thread; при исчезновении — пауза.
+
+## 5. Диагностические отметки
+
+Формат HiLow и локальной части:
+
+```json
+{
+  "schema": 1,
+  "connectionId": "codex-main",
+  "eventId": "ev_...",
+  "seq": 4479,
+  "threadId": "01a...",
+  "stage": "received|queued|appeared|processed",
+  "at": "2026-12-18T00:00:00.000Z",
+  "manual": false,
+  "attempt": 1,
+  "error": "",
+  "retryable": false,
+  "evidence": { "kind": "queue|rollout|ack", "detail": "" }
+}
+```
+
+`received` — событие записано локально с id и маршрутом; `queued` — команда `codex queue` принята (граница `delivered`); `appeared` — в rollout выбранного потока найдена входящая запись с тем же `eventId`; `processed` — только явное подтверждение получателя с тем же `eventId` и `threadId`. Пока канала подтверждения нет, `appeared`/`processed` не отправляются, в UI показывается последний доказанный этап и подпись «Подтверждения пока нет». После `queued` автоматических повторов нет; `retryable` имеет смысл только до `queued`. Ошибки `502`/недоступность: сохраняются `lastSuccessAt`, `lastError`, `retryable`, опрос возобновляется после восстановления; дубли исключаются по `eventId`/`delivered`.
+
+Локально уже есть `state.deliveries[eventId]` (`received`/`queued_codex`, `queuedAt`, `attempts`, `lastError`) и `status` последних 50 записей. Остальные этапы будут добавлены после согласования канала подтверждения и структуры rollout.
+
+## 6. Локальные API (минимум)
+
+```text
+GET  /api/v1/status
+GET  /api/v1/sessions
+GET  /api/v1/connections
+POST /api/v1/connections
+PATCH /api/v1/connections/:id
+POST /api/v1/connections/:id/pause
+POST /api/v1/connections/:id/enable
+POST /api/v1/connections/:id/trial
+POST /api/v1/connections/:id/retry
+POST /api/v1/connections/:id/target
+GET  /api/v1/diagnostics?connectionId=&eventId=
+POST /api/v1/pair
+```
+
+`status` не содержит токенов и путей к файлам с секретами. `GET /api/v1/connections` возвращает только `tokenRef` и `hasToken: true`, без значения. `POST /api/v1/pair` принимает `{ "hilowUrl", "code" }`, выполняет claim и сохраняет `deviceToken`; ответ — `{ deviceId, connectionId? }`.
+
+## 7. Открытые решения для сверки
+
+1. Кто выдаёт код привязки: HiLow (предложение выше) или локальная панель?
+2. Точный путь/авторизация `/api/connector-devices/*` и формат batch-ответа.
+3. `key` события `connector.trial` и его отображение в HiLow.
+4. Фильтрация подписок: на стороне HiLow по `tokenRef`/подключению или локальным фильтром по `projectId` и типу? Предлагаю обе, с финальной проверкой прав на сервере.
+5. Формат `appeared`/`processed` evidence и канал подтверждения (rollout/ack) — после реализации этапов.
