@@ -26,11 +26,14 @@ HiLow не получает и не хранит секреты коннекто
   "gate": "read_only",
   "fullConfirmed": false,
   "resume": true,
+  "delivery": "direct",
   "target": { "threadId": null, "auto": false }
 }
 ```
 
 Правила: `tokenRef` только `env:NAME`; `gate=full` требует `fullConfirmed: true`; у каждого подключения свои `connectionId`, `settingsPath`, `stateDir`; запись конфигурации атомарная, при ошибке остаётся прежняя. `subscriptions` и `projectId` передаются в HiLow для фильтрации потока; локальный коннектор дополнительно не ставит в очередь события вне выбранного проекта/типа.
+
+Рабочая доставка (`delivery: "direct"`, по умолчанию) идёт только в App Server, который владеет выбранным потоком: `turn/steer` для активного хода с `expectedTurnId` либо `turn/start` для явно разрешённого свободного потока. Успех — ответ App Server с `turnId`. `codex queue` не является рабочим маршрутом и не используется как скрытый fallback: без доступного App Server, активного хода/потока или без подтверждения владения событие остаётся локально со статусом `unavailable`/`direct_route_unavailable`, в HiLow не отправляется и не считается доставленным. Режим `delivery: "queue"` допустим только как явно выбранный ручной/legacy-режим; в интерфейсе он не должен выглядеть как прямая доставка.
 
 `PATCH /api/v1/connections/:id` меняет только переданные поля. `POST /connections/:id/pause|enable|trial|retry`:
 
@@ -85,23 +88,30 @@ HiLow хранит только хеш `deviceToken`, список устрой�
 ```json
 {
   "schema": 1,
+  "deviceId": "d...",
   "connectionId": "codex-main",
   "eventId": "ev_...",
   "seq": 4479,
-  "threadId": "01a...",
-  "stage": "received|queued|appeared|processed",
+  "targetThreadId": "01a...",
+  "turnId": null,
+  "stage": "received|accepted|appeared|processed|unavailable",
   "at": "2026-12-18T00:00:00.000Z",
   "manual": false,
   "attempt": 1,
   "error": "",
+  "reason": "direct_route_unavailable",
   "retryable": false,
-  "evidence": { "kind": "queue|rollout|ack", "detail": "" }
+  "evidence": { "kind": "direct|rollout|ack", "detail": "" }
 }
 ```
 
-`received` — событие записано локально с id и маршрутом; `queued` — команда `codex queue` принята (граница `delivered`); `appeared` — в rollout выбранного потока найдена входящая запись с тем же `eventId`; `processed` — только явное подтверждение получателя с тем же `eventId` и `threadId`. Пока канала подтверждения нет, `appeared`/`processed` не отправляются, в UI показывается последний доказанный этап и подпись «Подтверждения пока нет». После `queued` автоматических повторов нет; `retryable` имеет смысл только до `queued`. Ошибки `502`/недоступность: сохраняются `lastSuccessAt`, `lastError`, `retryable`, опрос возобновляется после восстановления; дубли исключаются по `eventId`/`delivered`.
+`received` — событие записано локально с id и маршрутом; `accepted` — App Server принял прямое сообщение (`turn/steer`/`turn/start`) и вернул `turnId`; `appeared` — в rollout выбранного потока найдена входящая запись с тем же `eventId`; `processed` — только явное подтверждение получателя с тем же `eventId` и `threadId` (идемпотентный ack). `queued` не является этапом прямой доставки и не показывается как успех. Если прямого маршрута нет, ставится `unavailable` с причиной, событие остаётся локально; `appeared`/`processed` без доказательства не отправляются. В UI показывается последний доказанный этап и подпись «Подтверждения пока нет». После `accepted` автоматических повторов нет; `retryable` имеет смысл только до `accepted`. Ошибки `502`/недоступность: сохраняются `lastSuccessAt`, `lastError`, `retryable`, опрос возобновляется после восстановления; дубли исключаются по `(deviceId, connectionId, eventId)`.
 
-Локально уже есть `state.deliveries[eventId]` (`received`/`queued_codex`, `queuedAt`, `attempts`, `lastError`) и `status` последних 50 записей. Остальные этапы будут добавлены после согласования канала подтверждения и структуры rollout.
+Идемпотентное подтверждение обработки: `POST /api/connector-devices/ack` с `deviceToken` и `{ deviceId, connectionId, eventId, threadId, turnId, stage: "appeared"|"processed", at, manual, evidence }`. HiLow принимает отметку только при совпадении `eventId` и `threadId` и не понижает уже достигнутую стадию; повтор с тем же ключом возвращает прежний результат. `processed` без явного ack не выводится.
+
+Стороны записи: `deviceId`, `connectionId`, `targetThreadId`, `eventId`, `seq`, `at`, `turnId` и `retryable` пишет локальный коннектор; `processed` принимает HiLow только из ack; `manual` выставляет инициатор ручной проверки (коннектор для trial, HiLow для ручного подтверждения); `error`/`reason` — сторона, обнаружившая отказ. Текст события, сообщения, названия и содержимое личных сессий в HiLow не передаются: только идентификаторы, времена, этапы и коды ошибок; название сессии/проекта — только по согласованию как метаданные.
+
+Локально уже есть `state.deliveries[eventId]` (`received`/`queued_codex` для legacy queue, `queuedAt`, `attempts`, `lastError`) и `status` последних 50 записей. Для direct-режима добавляются `accepted`/`unavailable`, `turnId`, `targetThreadId`; `queued_codex` не отправляется в HiLow как прямой успех. Остальные этапы будут добавлены после согласования канала подтверждения и структуры rollout.
 
 ## 6. Локальные API (минимум)
 
@@ -120,7 +130,7 @@ GET  /api/v1/diagnostics?connectionId=&eventId=
 POST /api/v1/pair
 ```
 
-`status` не содержит токенов и путей к файлам с секретами. `GET /api/v1/connections` возвращает только `tokenRef` и `hasToken: true`, без значения. `POST /api/v1/pair` принимает `{ "hilowUrl", "code" }`, выполняет claim и сохраняет `deviceToken`; ответ — `{ deviceId, connectionId? }`.
+`status` не содержит токенов и путей к файлам с секретами. `GET /api/v1/connections` возвращает только `tokenRef` и `hasToken: true`, без значения. `POST /api/v1/pair` принимает `{ "hilowUrl", "code" }`, выполняет claim и сохраняет `deviceToken`; ответ — `{ deviceId, connectionId? }`. Для прямого маршрута в `status` показывается `directRoute: { available, appServer, threadId, activeTurnId, reason }`; если `available:false`, флаг `queueFallback:false`.
 
 ## 7. Открытые решения для сверки
 
@@ -129,3 +139,4 @@ POST /api/v1/pair
 3. `key` события `connector.trial` и его отображение в HiLow.
 4. Фильтрация подписок: на стороне HiLow по `tokenRef`/подключению или локальным фильтром по `projectId` и типу? Предлагаю обе, с финальной проверкой прав на сервере.
 5. Формат `appeared`/`processed` evidence и канал подтверждения (rollout/ack) — после реализации этапов.
+6. Как локальный коннектор узнаёт App Server, владеющий активным потоком desktop-приложения: control socket/remote-control/URL, разрешённый владельцем. Отдельный standalone daemon не видит потоки настольного Codex и не считается прямым маршрутом. Пока endpoint не согласован и не доступен, direct-режим обязан показывать `unavailable`, а не отправлять в queue.
