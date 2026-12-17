@@ -6,7 +6,7 @@ import path from 'node:path';
 
 export const GATE_LEVELS = ['read_only', 'auto', 'full'];
 export const DEFAULT_HILOW_URL = 'https://hilow24.ru/mcp';
-export const DEFAULT_SETTINGS = { sessionId: 'auto', gate: 'read_only', hilowUrl: DEFAULT_HILOW_URL };
+export const DEFAULT_SETTINGS = { sessionId: 'auto', gate: 'read_only', hilowUrl: DEFAULT_HILOW_URL, importantOnly: true };
 
 export function defaultSettingsPath() {
   return process.env.HILOW_DSH_SETTINGS
@@ -25,7 +25,8 @@ export function normalizeSettings(value, base = DEFAULT_SETTINGS) {
   const gate = GATE_LEVELS.includes(input.gate) ? input.gate : base.gate;
   const requestedUrl = typeof input.hilowUrl === 'string' ? input.hilowUrl.trim() : '';
   const hilowUrl = /^https?:\/\/\S+$/.test(requestedUrl) ? requestedUrl : (base.hilowUrl || DEFAULT_HILOW_URL);
-  return { sessionId, gate, hilowUrl };
+  const importantOnly = typeof input.importantOnly === 'boolean' ? input.importantOnly : base.importantOnly;
+  return { sessionId, gate, hilowUrl, importantOnly };
 }
 
 function connectorConnection(config = {}) {

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { buildMessage, deliverPending, formatBatch, formatEvent } from '../src/index.mjs';
+import { buildMessage, deliverPending, formatBatch, formatEvent, isImportantEvent } from '../src/index.mjs';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hilow-plugin-'));
@@ -120,4 +120,21 @@ test('buildMessage: уникальный id и замороженное сооб
   assert.ok(Object.isFrozen(a));
   assert.ok(Object.isFrozen(a.content[0]));
   assert.equal(a.source.kind, 'plugin:hilow-connector');
+});
+
+test('importantOnly: служебные ждут, важное доставляет пачку без дублей', async () => {
+  const dir = tempDir();
+  const { ctx, calls } = fakeCtx();
+  writeInbox(dir, 40, 'task.updated');
+  writeInbox(dir, 41, 'task.assignee.changed', { data: { added: [], removed: ['u1'] } });
+  assert.equal(isImportantEvent({ type: 'task.updated' }), false);
+  assert.equal(isImportantEvent({ type: 'task.assignee.changed', data: { added: ['u1'] } }), true);
+  const waiting = await deliverPending(ctx, { dir, sessionId: 'sess-1', importantOnly: true });
+  assert.deepEqual({ delivered: waiting.delivered, pending: waiting.pending, reason: waiting.reason }, { delivered: 0, pending: 2, reason: 'только служебные события' });
+  writeInbox(dir, 42, 'message.created');
+  const delivered = await deliverPending(ctx, { dir, sessionId: 'sess-1', importantOnly: true });
+  assert.equal(delivered.delivered, 3);
+  assert.equal(calls.followup.length, 1);
+  assert.match(calls.followup[0].content[0].text, /#42 message\.created/);
+  assert.equal(fs.readdirSync(dir).filter((n) => n.endsWith('.json')).length, 0);
 });

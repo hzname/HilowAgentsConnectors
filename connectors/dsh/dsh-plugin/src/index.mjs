@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { resolveSessionId } from './settings.mjs';
+import { readSettings, resolveSessionId } from './settings.mjs';
 import { startApiServer } from './server.mjs';
 
 export const name = 'hilow-connector';
@@ -56,6 +56,14 @@ export function formatBatch(events, { maxEvents = MAX_EVENTS, maxChars = MAX_CHA
   let text = prefix + '\n' + lines.join('\n');
   if (text.length > maxChars) text = text.slice(0, Math.max(0, maxChars - 1)) + '…';
   return { text, delivered: Math.min(events.length, maxEvents) };
+}
+
+/** Важные события будят агента; служебные копятся до ближайшего важного. */
+export function isImportantEvent(event) {
+  const type = str(event?.type);
+  if (['task.created', 'task.moved', 'task.deleted', 'message.created'].includes(type)) return true;
+  if (type === 'task.assignee.changed') return Array.isArray(event?.data?.added) && event.data.added.length > 0;
+  return false;
 }
 
 /** Сообщение пользовательского вида для followup(); источник — producer-owned. */
@@ -128,9 +136,23 @@ export async function deliverPending(ctx, config = {}) {
   const maxChars = Number(config.maxChars) > 0 ? Number(config.maxChars) : MAX_CHARS;
   const prefix = str(config.prefix) || PREFIX;
 
-  const files = listInbox(dir);
+  let files = listInbox(dir);
   if (!files.length) return { delivered: 0, files: 0, pending: 0, dropped: 0 };
   if (!sessionId) return { delivered: 0, files: files.length, pending: files.length, dropped: 0, reason: 'нет sessionId' };
+
+  const importantOnly = config.useSettings ? readSettings(config).importantOnly : config.importantOnly === true;
+  if (importantOnly) {
+    const entries = files
+      .map((file) => ({ file, envelope: readEnvelope(path.join(dir, file)) }))
+      .filter((item) => item.envelope);
+    if (!entries.some((item) => isImportantEvent(item.envelope.event))) {
+      return { delivered: 0, files: files.length, pending: files.length, dropped: 0, reason: 'только служебные события' };
+    }
+    files = [
+      ...entries.filter((item) => isImportantEvent(item.envelope.event)),
+      ...entries.filter((item) => !isImportantEvent(item.envelope.event))
+    ].map((item) => item.file);
+  }
 
   const agent = ctx && ctx.agents && typeof ctx.agents.get === 'function' ? ctx.agents.get(sessionId) : undefined;
   if (!agent || typeof agent.followup !== 'function') {

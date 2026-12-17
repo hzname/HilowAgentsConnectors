@@ -13,22 +13,24 @@ function tempFile() {
 }
 
 test('normalizeSettings: допустимые и недопустимые значения', () => {
-  assert.deepEqual(normalizeSettings({ sessionId: 'auto', gate: 'auto', hilowUrl: 'https://example.test/mcp' }, { sessionId: 'session-00000000-0000-0000-0000-000000000000', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' }), { sessionId: 'auto', gate: 'auto', hilowUrl: 'https://example.test/mcp' });
-  assert.deepEqual(normalizeSettings({ sessionId: 'bad', gate: 'root', hilowUrl: 'ftp://bad url' }, { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' }), { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' });
+  assert.deepEqual(normalizeSettings({ sessionId: 'auto', gate: 'auto', hilowUrl: 'https://example.test/mcp', importantOnly: false }, { sessionId: 'session-00000000-0000-0000-0000-000000000000', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp', importantOnly: true }), { sessionId: 'auto', gate: 'auto', hilowUrl: 'https://example.test/mcp', importantOnly: false });
+  assert.deepEqual(normalizeSettings({ sessionId: 'bad', gate: 'root', hilowUrl: 'ftp://bad url' }, { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp', importantOnly: true }), { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp', importantOnly: true });
 });
 
 test('writeSettings/readSettings: атомарно сохраняют и читают значения', () => {
   const file = tempFile();
-  const config = { settingsPath: file, initialSettings: { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp' } };
-  assert.deepEqual(writeSettings(config, { sessionId: 'session-11111111-1111-1111-1111-111111111111', gate: 'full', hilowUrl: 'https://example.test/mcp' }), {
+  const config = { settingsPath: file, initialSettings: { sessionId: 'auto', gate: 'read_only', hilowUrl: 'https://hilow24.ru/mcp', importantOnly: true } };
+  assert.deepEqual(writeSettings(config, { sessionId: 'session-11111111-1111-1111-1111-111111111111', gate: 'full', hilowUrl: 'https://example.test/mcp', importantOnly: false }), {
     sessionId: 'session-11111111-1111-1111-1111-111111111111',
     gate: 'full',
-    hilowUrl: 'https://example.test/mcp'
+    hilowUrl: 'https://example.test/mcp',
+    importantOnly: false
   });
   assert.deepEqual(readSettings(config), {
     sessionId: 'session-11111111-1111-1111-1111-111111111111',
     gate: 'full',
-    hilowUrl: 'https://example.test/mcp'
+    hilowUrl: 'https://example.test/mcp',
+    importantOnly: false
   });
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['settings.json']);
 });
