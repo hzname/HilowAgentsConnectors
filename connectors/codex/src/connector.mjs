@@ -615,6 +615,11 @@ export class ConnectionRunner {
     let backoff = 1000;
     while (!signal?.aborted) {
       try {
+        if (!this.connection.enabled) {
+          if (once) break;
+          await sleep(this.connection.poll.minIntervalMs);
+          continue;
+        }
         this.refreshSettings();
         await this.pollOnce();
         backoff = 1000;
@@ -795,6 +800,7 @@ export class Connector {
         || next.target.id !== runner.connection.target.id;
       runner.connection.gate = next.gate;
       runner.connection.target = next.target;
+      runner.connection.enabled = next.enabled;
       runner.connection.autoWindowMinutes = next.autoWindowMinutes;
       if (targetChanged) {
         this.logger.info(`${runner.connection.connectionId}: маршрут изменён на ${next.target.type}:${next.target.id}; `
@@ -812,10 +818,11 @@ export class Connector {
     }, 2000);
     timer.unref?.();
     try {
-      const active = this.runners.filter((runner) => runner.connection.enabled);
+      const active = this.runners;
       /* Ошибка одного подключения остаётся его ошибкой: остальные продолжают работу. */
       const results = await Promise.all(active.map(async (runner) => {
         try {
+          if (once && !runner.connection.enabled) return { connectionId: runner.connection.connectionId, ok: true, skipped: true };
           await runner.run({ once, signal });
           return { connectionId: runner.connection.connectionId, ok: true };
         } catch (e) {

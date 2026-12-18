@@ -73,6 +73,15 @@ test('panel: claim сохраняет connectionId и шлёт received/appeared
     const status = await (await fetch(`http://127.0.0.1:${port}/api/v1/status`)).json();
     assert.equal(status.device.connectionId, 'cc_1');
     assert.equal(status.device.deviceToken, undefined);
+    const created = await fetch(`http://127.0.0.1:${port}/api/v1/connections`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'cc_2', name: 'Второй', mcpUrl: base + '/mcp', tokenRef: 'env:TEST_TOKEN', target: { type: 'session', id: 'thread-2' }, gate: 'read_only' })
+    });
+    assert.equal(created.status, 201);
+    const paused = await fetch(`http://127.0.0.1:${port}/api/v1/connections/cc_2/enable`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(paused.status, 200);
+    const retarget = await fetch(`http://127.0.0.1:${port}/api/v1/connections/cc_2/target`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threadId: 'thread-3' }) });
+    assert.equal(retarget.status, 200);
   } finally {
     panel.kill();
     await new Promise((resolve) => server.close(resolve));

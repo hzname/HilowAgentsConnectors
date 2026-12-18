@@ -19,7 +19,7 @@ const option = (name, fallback = null) => {
 const configPath = path.resolve(option('config', 'config.json'));
 const port = Number(option('port', process.env.HILOW_CODEX_PANEL_PORT || 47890));
 const logger = createLogger('codex-panel');
-const config = loadConfig(configPath);
+let config = loadConfig(configPath);
 const deviceFile = path.join(config.stateDir, 'device.json');
 const sentFile = path.join(config.stateDir, 'diagnostics-sent.json');
 
@@ -44,6 +44,49 @@ function originOf(url) {
 }
 function stateOf(connection) {
   return readJson(path.join(connection.stateDir, 'state.json'), {}) || {};
+}
+
+function rawConfig() {
+  return readJson(configPath, null) || { stateDir: './state', connections: [] };
+}
+function saveConfig(raw) {
+  writeJsonAtomic(configPath, raw);
+  config = loadConfig(configPath);
+}
+function cleanTokenRef(value) {
+  const ref = String(value || '').trim();
+  if (!/^env:[A-Za-z_][A-Za-z0-9_]*$/.test(ref)) throw Object.assign(new Error('tokenRef — только env:ИМЯ_ПЕРЕМЕННОЙ'), { status: 400 });
+  return ref;
+}
+function connectionFields(input, existing = {}) {
+  const out = {};
+  if (input.name !== undefined) {
+    const name = String(input.name || '').trim();
+    if (!name || name.length > 60) throw Object.assign(new Error('Имя подключения — 1..60 символов'), { status: 400 });
+    out.name = name;
+  }
+  if (input.projectId !== undefined) out.projectId = String(input.projectId || '');
+  if (input.subscriptions !== undefined) {
+    const src = input.subscriptions && typeof input.subscriptions === 'object' ? input.subscriptions : {};
+    out.subscriptions = { assign: src.assign !== false, mentions: src.mentions !== false, comments: Boolean(src.comments) };
+  }
+  if (input.mcpUrl !== undefined) {
+    const url = String(input.mcpUrl || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/\S+\/mcp$/.test(url)) throw Object.assign(new Error('mcpUrl должен быть ссылкой http(s)://…/mcp'), { status: 400 });
+    out.mcpUrl = url;
+  }
+  if (input.tokenRef !== undefined) out.tokenRef = cleanTokenRef(input.tokenRef);
+  if (input.gate !== undefined) {
+    if (!['read_only', 'auto', 'full'].includes(input.gate)) throw Object.assign(new Error('Gate: read_only, auto или full'), { status: 400 });
+    if (input.gate === 'full' && !(input.fullConfirmed === true || existing.fullConfirmed === true)) throw Object.assign(new Error('full требует fullConfirmed: true'), { status: 400 });
+    out.gate = input.gate;
+    out.fullConfirmed = input.gate === 'full';
+  }
+  if (input.fullConfirmed !== undefined) out.fullConfirmed = Boolean(input.fullConfirmed);
+  if (input.target && typeof input.target === 'object' && input.target.id) {
+    out.target = { type: 'session', id: String(input.target.id) };
+  }
+  return out;
 }
 
 async function pair(body) {
@@ -169,6 +212,66 @@ async function server(req, res) {
   }
   if (method === 'GET' && url.pathname === '/api/v1/connections') {
     return send(res, 200, { connections: redactConfig(config).connections });
+  }
+  if (method === 'POST' && url.pathname === '/api/v1/connections') {
+    try {
+      const body = await readBody(req);
+      const connectionId = String(body.connectionId || '').trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(connectionId)) throw Object.assign(new Error('Нужен connectionId'), { status: 400 });
+      const raw = rawConfig();
+      if ((raw.connections || []).some((item) => item.connectionId === connectionId)) throw Object.assign(new Error('connectionId уже есть'), { status: 409 });
+      const fields = connectionFields(body);
+      if (!fields.mcpUrl || !fields.tokenRef || !fields.target) throw Object.assign(new Error('Нужны mcpUrl, tokenRef env:ИМЯ и target'), { status: 400 });
+      const connection = {
+        connectionId,
+        name: fields.name || connectionId,
+        projectId: fields.projectId || '',
+        subscriptions: fields.subscriptions || { assign: true, mentions: true, comments: false },
+        mcpUrl: fields.mcpUrl,
+        tokenRef: fields.tokenRef,
+        target: fields.target,
+        adapter: { kind: 'codex-app-server', command: String(body.command || process.env.CODEX_CLI || 'codex') },
+        gate: fields.gate || 'read_only',
+        fullConfirmed: Boolean(fields.fullConfirmed),
+        enabled: false,
+        poll: { timeoutSeconds: 20, limit: 100, minIntervalMs: 1000, backoffMaxMs: 60000 }
+      };
+      raw.connections = [...(raw.connections || []), connection];
+      saveConfig(raw);
+      return send(res, 201, { connection: redactConfig(config).connections.find((item) => item.connectionId === connectionId) });
+    } catch (e) { return send(res, e.status || 500, { error: e.message }); }
+  }
+  if (method === 'PATCH' && /^\/api\/v1\/connections\/[^/]+$/.test(url.pathname)) {
+    try {
+      const id = decodeURIComponent(url.pathname.split('/').pop());
+      const body = await readBody(req);
+      const raw = rawConfig();
+      const item = (raw.connections || []).find((entry) => entry.connectionId === id);
+      if (!item) throw Object.assign(new Error('Подключение не найдено'), { status: 404 });
+      Object.assign(item, connectionFields(body, item));
+      saveConfig(raw);
+      return send(res, 200, { connection: redactConfig(config).connections.find((entry) => entry.connectionId === id) });
+    } catch (e) { return send(res, e.status || 500, { error: e.message }); }
+  }
+  if (method === 'POST' && /^\/api\/v1\/connections\/[^/]+\/(pause|enable|target)$/.test(url.pathname)) {
+    try {
+      const parts = url.pathname.split('/');
+      const id = decodeURIComponent(parts[4]);
+      const action = parts[5];
+      const raw = rawConfig();
+      const item = (raw.connections || []).find((entry) => entry.connectionId === id);
+      if (!item) throw Object.assign(new Error('Подключение не найдено'), { status: 404 });
+      if (action === 'pause') item.enabled = false;
+      if (action === 'enable') item.enabled = true;
+      if (action === 'target') {
+        const body = await readBody(req);
+        const threadId = String(body.threadId || body.target?.id || '').trim();
+        if (!threadId) throw Object.assign(new Error('Нужен threadId'), { status: 400 });
+        item.target = { type: 'session', id: threadId };
+      }
+      saveConfig(raw);
+      return send(res, 200, { connection: redactConfig(config).connections.find((entry) => entry.connectionId === id) });
+    } catch (e) { return send(res, e.status || 500, { error: e.message }); }
   }
   if (method === 'GET' && url.pathname === '/api/v1/sessions') return send(res, 200, { sessions: sessions() });
   if (method === 'GET' && url.pathname === '/api/v1/diagnostics') {
