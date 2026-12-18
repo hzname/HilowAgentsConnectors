@@ -426,6 +426,21 @@ export class ConnectionRunner {
         /* Маршрут фиксируется на момент приёма: смена получателя не переносит
            накопленную очередь на новый адрес (контракт, раздел 2). */
         this.state.queuedTargets[event.eventId] = { ...this.connection.target };
+        this.state.deliveries[event.eventId] ||= {
+          eventId: event.eventId,
+          seq: event.seq ?? null,
+          type: event.type || '',
+          subject: event.subject?.code || event.subject?.taskId || event.subject?.title || '',
+          target: { ...this.connection.target },
+          thread: null,
+          queuedAt: null,
+          receivedAt: nowIso(),
+          stage: 'received',
+          attempt: 1,
+          sessionAt: null,
+          processedAt: null,
+          lastError: null
+        };
         this.applyInstruction(event);
         this.rememberRevision(event);
       }
@@ -544,6 +559,7 @@ export class ConnectionRunner {
           subject: event.subject?.code || event.subject?.taskId || event.subject?.title || '',
           target: envelope.target,
           attempts: (previous.attempts || 0) + 1,
+          lastAttemptAt: nowIso(),
           lastError: e.message,
           reasonCode: e.code || 'delivery_error',
           reason: e.message,

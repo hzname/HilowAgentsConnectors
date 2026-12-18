@@ -61,6 +61,10 @@ args = ["/path/to/HilowAgentsConnectors/connectors/codex/src/proxy.mjs", "--conf
 
 `run` — цикл опроса, `once` — один проход, `status` — состояние и очередь, `snapshot` — снимок доступного, `approve`/`deny` — подтверждения Gate, `call` — вызов инструмента. `reload` конфигурации выполняется при изменении файла; смена `mcpUrl`/токена требует перезапуска.
 
+## Локальная панель и привязка
+
+`npm run panel` поднимает HTTP-панель на `127.0.0.1:47890` (или `HILOW_CODEX_PANEL_PORT` / `--port`). `POST /api/v1/pair` с `{ hilowUrl, code }` вызывает `POST /api/connector-devices/claim`, сохраняет `deviceId`, `deviceToken` и `connectionId` в `state/device.json` и не отдаёт токен в ответах. `connectionId` из claim должен совпадать с `connectionId` локального подключения; в `POST /api/v1/report` и фоновом цикле панель отправляет отметки `received`/`route_unavailable`/`failed`/`appeared` на `POST /api/connector-devices/diagnostics` с `Authorization: Bearer <deviceToken>`; `processed` без явного ack не отправляется. `GET /api/v1/sessions` отдаёт thread из `~/.codex/session_index.jsonl`, `GET /api/v1/status` — состояние без секретов.
+
 ## Диагностика доставки
 
 `state.json` хранит по каждому событию запись `deliveries[eventId]`: `seq`, `type`, `subject`, `target`, `thread`, `turnId`, `queuedAt`, `stage`, `attempts`, `reasonCode`, `reason`, `retryable`. Для direct-режима `stage: "appeared"` ставится только после `turn/steer` и повторного `thread/read`, подтвердившего `eventId` в потоке; без этого — `failed` или `route_unavailable` (событие остаётся локально). `sessionAt`/`processedAt` пока `null`, пока нет канала ack; `status` отдаёт последние 50 записей. Legacy queue-режим использует `queued_codex`; он не считается прямой доставкой.
