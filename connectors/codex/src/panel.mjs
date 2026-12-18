@@ -36,8 +36,16 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
-function device() {
-  return readJson(deviceFile, null);
+function deviceStore() {
+  const raw = readJson(deviceFile, null) || {};
+  const devices = { ...(raw.devices || {}) };
+  if (raw.deviceId && raw.connectionId && !devices[raw.connectionId]) {
+    devices[raw.connectionId] = raw;
+  }
+  return { id: raw.id || null, devices };
+}
+function deviceFor(connectionId) {
+  return deviceStore().devices[connectionId] || null;
 }
 function originOf(url) {
   try { return new URL(url).origin; } catch { return ''; }
@@ -95,8 +103,10 @@ async function pair(body) {
   const hilowUrl = String(body.hilowUrl || config.connections[0]?.mcpUrl || '').replace(/\/+$/, '');
   const origin = originOf(hilowUrl);
   if (!/^https?:\/\//.test(origin)) throw Object.assign(new Error('нужен адрес HiLow'), { status: 400 });
-  const existing = device();
-  const nativeId = existing?.id || crypto.randomUUID();
+  const store = deviceStore();
+  const baseId = store.id || crypto.randomUUID();
+  const requestedConnection = body.connectionId ? String(body.connectionId) : '';
+  const nativeId = requestedConnection ? `${baseId}:${requestedConnection}` : `${baseId}:${crypto.randomUUID()}`;
   const response = await fetch(origin + '/api/connector-devices/claim', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -105,7 +115,9 @@ async function pair(body) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(result.error || `claim HTTP ${response.status}`), { status: response.status });
   if (!result.deviceToken || !result.connectionId) throw Object.assign(new Error('claim не вернул deviceToken/connectionId'), { status: 502 });
-  writeJsonAtomic(deviceFile, { id: nativeId, deviceId: result.deviceId, deviceToken: result.deviceToken, connectionId: result.connectionId, hilowUrl: origin, pairedAt: nowIso() });
+  const devices = { ...store.devices };
+  devices[result.connectionId] = { id: nativeId, deviceId: result.deviceId, deviceToken: result.deviceToken, connectionId: result.connectionId, hilowUrl: origin, pairedAt: nowIso() };
+  writeJsonAtomic(deviceFile, { id: baseId, devices });
   return { deviceId: result.deviceId, connectionId: result.connectionId };
 }
 
@@ -148,37 +160,40 @@ function marksFor(connection, entry, dev) {
 }
 
 async function pushDiagnostics() {
-  const dev = device();
-  if (!dev?.deviceToken || !dev?.connectionId) return { sent: 0 };
   const sent = readJson(sentFile, {}) || {};
-  const marks = [];
+  let totalSent = 0;
+  const allRejected = [];
+  let lastError = null;
   for (const connection of config.connections) {
+    const dev = deviceFor(connection.connectionId);
+    if (!dev?.deviceToken || !dev?.connectionId) continue;
     const state = stateOf(connection);
+    const marks = [];
     for (const entry of Object.values(state.deliveries || {})) {
       if (!entry?.eventId || entry.stage === 'queued_codex' || entry.stage === 'queued') continue;
       for (const mark of marksFor(connection, entry, dev)) {
-        const key = `${mark.eventId}|${mark.stage}|${mark.attempt}`;
+        const key = `${mark.connectionId}|${mark.eventId}|${mark.stage}|${mark.attempt}`;
         if (!sent[key]) { marks.push(mark); sent[key] = { pending: true }; }
       }
     }
-    if (marks.length >= 100) break;
+    if (!marks.length) continue;
+    const response = await fetch(dev.hilowUrl + '/api/connector-devices/diagnostics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + dev.deviceToken },
+      body: JSON.stringify({ marks: marks.slice(0, 100) })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) { lastError = result.error || `HTTP ${response.status}`; continue; }
+    const rejected = new Set((result.rejected || []).map((item) => item.index));
+    marks.slice(0, 100).forEach((mark, index) => {
+      const key = `${mark.connectionId}|${mark.eventId}|${mark.stage}|${mark.attempt}`;
+      if (rejected.has(index)) { delete sent[key]; allRejected.push(result.rejected.find((item) => item.index === index)); }
+      else sent[key] = { at: mark.at, acceptedAt: nowIso() };
+    });
+    totalSent += result.accepted || 0;
   }
-  if (!marks.length) return { sent: 0 };
-  const response = await fetch(dev.hilowUrl + '/api/connector-devices/diagnostics', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + dev.deviceToken },
-    body: JSON.stringify({ marks: marks.slice(0, 100) })
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) return { sent: 0, error: result.error || `HTTP ${response.status}` };
-  const rejected = new Set((result.rejected || []).map((item) => item.index));
-  marks.slice(0, 100).forEach((mark, index) => {
-    const key = `${mark.eventId}|${mark.stage}|${mark.attempt}`;
-    if (rejected.has(index)) delete sent[key];
-    else sent[key] = { at: mark.at, acceptedAt: nowIso() };
-  });
   writeJsonAtomic(sentFile, sent);
-  return { sent: result.accepted || 0, rejected: result.rejected || [] };
+  return { sent: totalSent, rejected: allRejected, ...(lastError ? { error: lastError } : {}) };
 }
 
 async function server(req, res) {
@@ -186,10 +201,11 @@ async function server(req, res) {
   const method = req.method || 'GET';
   if (method === 'OPTIONS') return send(res, 204, {});
   if (method === 'GET' && url.pathname === '/api/v1/status') {
-    const dev = device();
+    const devices = Object.values(deviceStore().devices).map((item) => ({ deviceId: item.deviceId, connectionId: item.connectionId, hilowUrl: item.hilowUrl }));
     return send(res, 200, {
       ok: true,
-      device: dev ? { deviceId: dev.deviceId, connectionId: dev.connectionId, hilowUrl: dev.hilowUrl } : null,
+      device: devices[0] || null,
+      devices,
       connections: config.connections.map((connection) => {
         const state = stateOf(connection);
         return {
