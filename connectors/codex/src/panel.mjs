@@ -161,6 +161,10 @@ function marksFor(connection, entry, dev) {
 
 async function pushDiagnostics() {
   const sent = readJson(sentFile, {}) || {};
+  /* Старые версии помечали ключ pending до запроса; такие отметки надо повторить. */
+  for (const key of Object.keys(sent)) {
+    if (sent[key]?.pending) delete sent[key];
+  }
   let totalSent = 0;
   const allRejected = [];
   let lastError = null;
@@ -173,24 +177,33 @@ async function pushDiagnostics() {
       if (!entry?.eventId || entry.stage === 'queued_codex' || entry.stage === 'queued') continue;
       for (const mark of marksFor(connection, entry, dev)) {
         const key = `${mark.connectionId}|${mark.eventId}|${mark.stage}|${mark.attempt}`;
-        if (!sent[key]) { marks.push(mark); sent[key] = { pending: true }; }
+        if (!sent[key]) marks.push(mark);
       }
     }
     if (!marks.length) continue;
-    const response = await fetch(dev.hilowUrl + '/api/connector-devices/diagnostics', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + dev.deviceToken },
-      body: JSON.stringify({ marks: marks.slice(0, 100) })
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) { lastError = result.error || `HTTP ${response.status}`; continue; }
-    const rejected = new Set((result.rejected || []).map((item) => item.index));
-    marks.slice(0, 100).forEach((mark, index) => {
-      const key = `${mark.connectionId}|${mark.eventId}|${mark.stage}|${mark.attempt}`;
-      if (rejected.has(index)) { delete sent[key]; allRejected.push(result.rejected.find((item) => item.index === index)); }
-      else sent[key] = { at: mark.at, acceptedAt: nowIso() };
-    });
-    totalSent += result.accepted || 0;
+    for (let offset = 0; offset < marks.length; offset += 100) {
+      const batch = marks.slice(offset, offset + 100);
+      const response = await fetch(dev.hilowUrl + '/api/connector-devices/diagnostics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + dev.deviceToken },
+        body: JSON.stringify({ marks: batch })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        lastError = result.error || `HTTP ${response.status}`;
+        break;
+      }
+      const rejected = new Set((result.rejected || []).map((item) => item.index));
+      batch.forEach((mark, index) => {
+        const key = `${mark.connectionId}|${mark.eventId}|${mark.stage}|${mark.attempt}`;
+        if (rejected.has(index)) {
+          allRejected.push(result.rejected.find((item) => item.index === index));
+        } else {
+          sent[key] = { at: mark.at, acceptedAt: nowIso() };
+        }
+      });
+      totalSent += result.accepted || 0;
+    }
   }
   writeJsonAtomic(sentFile, sent);
   return { sent: totalSent, rejected: allRejected, ...(lastError ? { error: lastError } : {}) };
